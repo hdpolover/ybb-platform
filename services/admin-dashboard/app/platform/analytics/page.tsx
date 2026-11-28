@@ -10,8 +10,6 @@ import {
   exportAuditLogsExcel,
   type AdminAnalytics,
 } from "../../../src/shared/api-client";
-import { useAuth } from "../../contexts/AuthContext";
-import { useAccessibleBrands } from "../../hooks/useAccessibleBrands";
 import { PageHeader } from "@/src/admin/page-header";
 import { StatCard } from "@/src/admin/stat-card";
 import { Button } from "@/src/ui/button";
@@ -25,30 +23,24 @@ import {
 } from "@/src/ui/table";
 
 export default function AnalyticsPage() {
-  const { adminProfile } = useAuth();
   const [analytics, setAnalytics] = useState<AdminAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [exportingId, setExportingId] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
-  // Same derivation as platform/users so the three platform pages cannot
-  // disagree about which brands this admin has. No picker here yet; this at
-  // least means a programme-scoped admin resolves a brand at all.
-  const brandId = useAccessibleBrands()[0]?.brandId ?? undefined;
-
   const fetchAnalytics = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const data = await getAdminAnalytics(brandId);
+      const data = await getAdminAnalytics(); // no brandId = every brand
       setAnalytics(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load analytics");
     } finally {
       setLoading(false);
     }
-  }, [brandId]);
+  }, []);
 
   useEffect(() => {
     fetchAnalytics();
@@ -140,7 +132,7 @@ export default function AnalyticsPage() {
             <StatCard
               title="Participants"
               value={analytics.participants.total}
-              description="Accepted"
+              description="All participant profiles"
               icon={BarChart2}
             />
           </div>
