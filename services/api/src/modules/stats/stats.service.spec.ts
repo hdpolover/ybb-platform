@@ -309,5 +309,31 @@ describe('StatsService', () => {
       // anchored to 2026-08-01T00:00:00Z, still thinking it was August.
       expect(gte.toISOString()).toBe('2026-08-31T17:00:00.000Z');
     });
+
+    it('counts every brand when no brandId is given and leaves out soft-deleted rows', async () => {
+      mockPrismaService.program.findMany.mockClear();
+      mockPrismaService.participantApplication.count.mockClear();
+      mockPrismaService.participantApplication.groupBy.mockClear();
+      mockPrismaService.participant.count.mockClear();
+
+      await service.getAdminAnalytics();
+
+      // The Prisma soft-delete extension does not cover count/groupBy/_count.
+      const applicationWhere = { program: { deletedAt: null }, deletedAt: null };
+      expect(mockPrismaService.participantApplication.count).toHaveBeenCalledWith({ where: applicationWhere });
+      expect(mockPrismaService.participantApplication.groupBy).toHaveBeenCalledWith(
+        expect.objectContaining({ where: applicationWhere }),
+      );
+      expect(mockPrismaService.participant.count).toHaveBeenCalledWith({
+        where: { user: { deletedAt: null }, deletedAt: null },
+      });
+      expect(mockPrismaService.program.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({
+            _count: { select: { applications: { where: { deletedAt: null } } } },
+          }),
+        }),
+      );
+    });
   });
 });

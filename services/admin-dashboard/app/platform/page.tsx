@@ -16,8 +16,6 @@ import { PageHeader } from "@/src/admin/page-header";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/src/ui/table";
 import { listPlatformBrands, type PlatformBrand } from "./api";
 import { getAdminAnalytics, type AdminAnalytics } from "@/src/shared/api-client";
-import { useAuth } from "@/app/contexts/AuthContext";
-import { useAccessibleBrands } from "../hooks/useAccessibleBrands";
 
 const quickActions = [
   {
@@ -58,11 +56,6 @@ type StatCard = {
 };
 
 export default function PlatformDashboard() {
-  const { adminProfile } = useAuth();
-  // See platform/users: shared derivation, so a programme-scoped admin
-  // (no admin_brands rows) still resolves a brand.
-  const brandId = useAccessibleBrands()[0]?.brandId;
-
   const [brands, setBrands] = useState<PlatformBrand[] | null>(null);
   const [analytics, setAnalytics] = useState<AdminAnalytics | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -75,7 +68,7 @@ export default function PlatformDashboard() {
     try {
       const [brandsData, analyticsData] = await Promise.all([
         listPlatformBrands(),
-        getAdminAnalytics(brandId),
+        getAdminAnalytics(), // no brandId = every brand
       ]);
       setBrands(brandsData);
       setAnalytics(analyticsData);
@@ -84,7 +77,7 @@ export default function PlatformDashboard() {
     } finally {
       setIsLoading(false);
     }
-  }, [brandId]);
+  }, []);
 
   useEffect(() => {
     loadOverview();
@@ -137,7 +130,7 @@ export default function PlatformDashboard() {
       id: "participants",
       title: "Participants",
       value: isLoading ? "..." : (analytics?.participants.total ?? 0),
-      description: "Accepted participants",
+      description: "All participant profiles",
       icon: UserCheck,
       href: "/platform/analytics",
       iconClassName: "text-teal-600",
@@ -157,7 +150,7 @@ export default function PlatformDashboard() {
       id: "active-users",
       title: "Active Users",
       value: isLoading ? "..." : (analytics?.users.active ?? 0),
-      description: "Verified accounts",
+      description: "Enabled accounts",
       icon: Activity,
       href: "/platform/admins",
       iconClassName: "text-indigo-600",

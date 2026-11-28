@@ -229,22 +229,22 @@ export class StatsService {
       this.readPrisma.user.count({ where: { ...userBrandFilter, deletedAt: null } }),
       this.readPrisma.user.count({ where: { ...userBrandFilter, isActive: true, deletedAt: null } }),
       this.readPrisma.participantApplication.count({
-        where: { program: { ...brandFilter, deletedAt: null } },
+        where: { program: { ...brandFilter, deletedAt: null }, deletedAt: null },
       }),
       this.readPrisma.participantApplication.groupBy({
         by: ['status'],
-        where: { program: { ...brandFilter, deletedAt: null } },
+        where: { program: { ...brandFilter, deletedAt: null }, deletedAt: null },
         _count: { id: true },
       }),
       this.readPrisma.participant.count({
-        where: { user: { ...userBrandFilter, deletedAt: null } },
+        where: { user: { ...userBrandFilter, deletedAt: null }, deletedAt: null },
       }),
       this.readPrisma.program.findMany({
         where: { ...brandFilter, deletedAt: null },
         select: {
           id: true,
           name: true,
-          _count: { select: { applications: true } },
+          _count: { select: { applications: { where: { deletedAt: null } } } },
         },
         orderBy: { applications: { _count: 'desc' } },
         take: 5,
