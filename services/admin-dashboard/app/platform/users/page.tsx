@@ -230,7 +230,7 @@ export default function UsersPage() {
         <StatCard
           title="Participants"
           value={analytics === null ? "..." : (analytics.participants.total ?? 0)}
-          description="Accepted participants"
+          description="All participant profiles"
           icon={UserCheck}
         />
       </div>
