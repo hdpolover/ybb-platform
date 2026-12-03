@@ -186,6 +186,9 @@ export class AmbassadorDashboardDto {
     @ApiPropertyOptional()
     programName?: string;
 
+    @ApiPropertyOptional({ description: 'Name of the programme the share link points at (the brand\'s current registration edition, else the home programme)' })
+    shareProgramName?: string;
+
     @ApiPropertyOptional({ description: 'The unique share link for this ambassador for this program' })
     shareLink?: string;
 

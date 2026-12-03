@@ -33,7 +33,7 @@ import {
 import { DeleteAmbassadorCommand } from '../application/commands/delete-ambassador.command';
 import { AuditTrail } from '@shared/decorators/audit-trail.decorator';
 import { ChangeType, Prisma } from '@prisma/client';
-import { createAmbassadorShareToken } from '../application/utils/ambassador-share-token.util';
+import { buildAmbassadorShareLink, resolveBrandShareProgram } from '../application/utils/ambassador-share-link.util';
 import { Logger } from '@nestjs/common';
 import {
   CreateAmbassadorAdminDto,
@@ -383,6 +383,7 @@ export class AmbassadorAdminController {
             id: true,
             name: true,
             slug: true,
+            brandId: true,
             brand: { select: { websiteUrl: true } },
           },
         },
@@ -506,10 +507,13 @@ export class AmbassadorAdminController {
       }
     });
 
-    const brandUrl = ambassador.program.brand.websiteUrl || 'ybb.co';
-    const cleanBrandUrl = brandUrl.replace(/^https?:\/\//, '').replace(/\/$/, '');
-    const shareToken = createAmbassadorShareToken(ambassador.id);
-    const shareLink = `https://${cleanBrandUrl}/programs/${ambassador.program.slug}?r=${shareToken}`;
+    // Points at the brand's current registration edition, not the home programme.
+    const shareProgram = await resolveBrandShareProgram(this.prisma, ambassador.program.brandId);
+    const shareLink = buildAmbassadorShareLink({
+      ambassadorId: ambassador.id,
+      websiteUrl: ambassador.program.brand.websiteUrl,
+      programSlug: shareProgram?.slug ?? ambassador.program.slug,
+    });
 
     return {
       ...ambassador,
