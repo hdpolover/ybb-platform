@@ -3812,7 +3812,6 @@ export type InvoiceListItem = {
     nationality: string | null;
     originCountry: string | null;
     ambassador: {
-      referralCode: string;
       isActive: boolean;
       isSameProgram: boolean;
     } | null;

@@ -375,9 +375,6 @@ export default function PaymentDetailPage({
                                 ? "This program"
                                 : "Other program"}
                             </span>
-                            <span className="font-mono text-xs text-zinc-700">
-                              {invoice.participant.ambassador.referralCode}
-                            </span>
                             {!invoice.participant.ambassador.isActive && (
                               <span className="text-xs text-zinc-400">(inactive)</span>
                             )}
