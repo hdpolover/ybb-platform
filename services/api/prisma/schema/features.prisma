@@ -159,6 +159,10 @@ model SupportTicket {
   closedBy     String?   @map("closed_by") @db.Uuid
   closedReason String?   @map("closed_reason") @db.Text
 
+  // Pinned for the whole admin team (no FK, same as assignedTo/closedBy)
+  pinnedAt DateTime? @map("pinned_at") @db.Timestamptz(6)
+  pinnedBy String?   @map("pinned_by") @db.Uuid
+
   // Feedback
   satisfactionRating Int?    @map("satisfaction_rating") @db.SmallInt // 1-5
   feedback           String? @db.Text
