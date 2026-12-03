@@ -19,13 +19,13 @@ export function isAwaitingReply(status: SupportTicketStatus, lastPublicMessage?:
 }
 
 export function parseSort(value?: string): TicketSort {
-  if (value === undefined || value === 'recent') return 'recent';
+  if (!value || value === 'recent') return 'recent';
   if (value === 'waiting') return 'waiting';
   throw new BadRequestException("sort must be 'recent' or 'waiting'.");
 }
 
 export function parseAssigneeFilter(value: string | undefined, adminId: string): Prisma.SupportTicketWhereInput | undefined {
-  if (value === undefined) return undefined;
+  if (!value) return undefined;
   if (value === 'me') return { assignedTo: adminId };
   if (value === 'unassigned') return { assignedTo: null };
   if (isUUID(value)) return { assignedTo: value };

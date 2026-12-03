@@ -38,6 +38,7 @@ describe('isAwaitingReply', () => {
 describe('parseSort', () => {
   it('defaults to recent and accepts waiting', () => {
     expect(parseSort(undefined)).toBe('recent');
+    expect(parseSort('')).toBe('recent');
     expect(parseSort('waiting')).toBe('waiting');
   });
 
@@ -51,6 +52,7 @@ describe('parseAssigneeFilter', () => {
 
   it('maps me, unassigned and a uuid to a where clause', () => {
     expect(parseAssigneeFilter(undefined, 'admin-1')).toBeUndefined();
+    expect(parseAssigneeFilter('', 'admin-1')).toBeUndefined();
     expect(parseAssigneeFilter('me', 'admin-1')).toEqual({ assignedTo: 'admin-1' });
     expect(parseAssigneeFilter('unassigned', 'admin-1')).toEqual({ assignedTo: null });
     expect(parseAssigneeFilter(UUID, 'admin-1')).toEqual({ assignedTo: UUID });
