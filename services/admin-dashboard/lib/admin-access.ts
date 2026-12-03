@@ -49,7 +49,7 @@ export const permissionCategories: PermissionCategoryDefinition[] = [
     permissions: [
       { key: "participants:read", label: "View participants", description: "Access participant and ambassador records." },
       { key: "participants:write", label: "Manage participants", description: "Update participant and ambassador records." },
-      { key: "ambassadors:recap", label: "View affiliate recap", description: "See monthly referral counts per ambassador only, without ambassador emails or participant records." },
+      { key: "ambassadors:recap", label: "View affiliate recap", description: "Open the monthly affiliate recap: referral counts per ambassador. Opens no ambassador or participant screens." },
       { key: "support:read", label: "View support", description: "Read support tickets and participant issues." },
       { key: "support:write", label: "Manage support", description: "Respond to and manage support tickets." },
       { key: "support:impersonate", label: "View as participant", description: "Open a read-only view of a participant's portal for support." },
