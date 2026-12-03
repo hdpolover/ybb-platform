@@ -528,9 +528,10 @@ export default function SupportTicketsPage() {
                     key={ticket.id}
                     ticket={ticket}
                     isSelected={selectedId === ticket.id}
+                    // Open means support has not replied since lastMessageAt; ticket age would flag a just-reopened old ticket
                     isStale={
                       ticket.status === "open" &&
-                      now - new Date(ticket.createdAt).getTime() > staleMs
+                      now - new Date(ticket.lastMessageAt).getTime() > staleMs
                     }
                     onClick={() => {
                       setSelectedId(ticket.id);

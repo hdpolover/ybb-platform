@@ -43,6 +43,7 @@ describe('ReplySupportTicketHandler status reopen', () => {
         expect(ticketUpdate).toHaveBeenCalledWith({
             where: { id: 'ticket-1' },
             data: {
+                updatedAt: expect.any(Date),
                 status: 'open',
                 resolvedAt: null,
                 resolvedBy: null,
@@ -60,10 +61,14 @@ describe('ReplySupportTicketHandler status reopen', () => {
         expect(ticketUpdate.mock.calls[0][0].data.status).toBe('open');
     });
 
-    it.each(['open', 'in_progress'])('does not write a status for a %s ticket', async (status) => {
+    it.each(['open', 'in_progress'])('only moves updatedAt on a %s ticket, so the reply sorts to the top', async (status) => {
         const { handler, ticketUpdate } = build(status);
         await run(handler);
-        expect(ticketUpdate).not.toHaveBeenCalled();
+        expect(ticketUpdate).toHaveBeenCalledTimes(1);
+        expect(ticketUpdate).toHaveBeenCalledWith({
+            where: { id: 'ticket-1' },
+            data: { updatedAt: expect.any(Date) },
+        });
     });
 
     it('emits support.ticket.replied with status open after reopening a closed ticket', async () => {

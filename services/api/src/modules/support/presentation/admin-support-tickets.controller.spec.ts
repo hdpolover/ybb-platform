@@ -60,3 +60,22 @@ describe('AdminSupportTicketsController write permissions', () => {
     expect(prismaRead.admin.findUnique).not.toHaveBeenCalled();
   });
 });
+
+describe('AdminSupportTicketsController list ordering', () => {
+  it('orders by last activity, newest first, with a stable tiebreaker', async () => {
+    const { controller, prisma } = build(['support:read']);
+    const findMany = jest.fn().mockResolvedValue([]);
+    const count = jest.fn().mockResolvedValue(0);
+    Object.assign(prisma.supportTicket, { findMany, count });
+    prisma.$transaction.mockImplementation((queries: Promise<unknown>[]) => Promise.all(queries));
+    Object.assign(prisma, { participant: { findMany: jest.fn().mockResolvedValue([]) } });
+
+    await controller.list(USER, PROGRAM_ID);
+
+    expect(findMany.mock.calls[0][0].orderBy).toEqual([
+      { updatedAt: 'desc' },
+      { createdAt: 'desc' },
+      { id: 'desc' },
+    ]);
+  });
+});
