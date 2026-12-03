@@ -1,5 +1,6 @@
 import { Controller, Get, Post, Param, Body, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { CommandBus, QueryBus } from '@nestjs/cqrs';
 import { JwtAuthGuard } from '@modules/auth/infrastructure/guards/jwt-auth.guard';
 import { CurrentUser, CurrentUserData } from '@shared/decorators/current-user.decorator';
@@ -10,6 +11,11 @@ import { CreateSupportTicketCommand } from '../application/commands/create-suppo
 import { ReplySupportTicketCommand } from '../application/commands/reply-support-ticket.command';
 import { ListSupportTicketsQuery } from '../application/queries/list-support-tickets.query';
 import { GetSupportTicketQuery } from '../application/queries/get-support-ticket.query';
+
+// Per participant, per route. The busiest real participant sent 3 replies in a minute and opened
+// 3 tickets in an hour (production, 2026-12-03); each reply also bumps the ticket in the admin list.
+const CREATE_TICKET_THROTTLE = { default: { limit: 5, ttl: 60_000 } };
+const REPLY_TICKET_THROTTLE = { default: { limit: 10, ttl: 60_000 } };
 
 @ApiTags('Support')
 @Controller('support/tickets')
@@ -22,6 +28,7 @@ export class SupportTicketsController {
     ) { }
 
     @Post()
+    @Throttle(CREATE_TICKET_THROTTLE)
     @AuditTrail({ entityType: 'SupportTicket', action: ChangeType.create })
     @ApiOperation({ summary: 'Create a new support ticket' })
     @ApiResponse({ status: 201, description: 'Ticket created successfully' })
@@ -53,6 +60,7 @@ export class SupportTicketsController {
     }
 
     @Post(':id/messages')
+    @Throttle(REPLY_TICKET_THROTTLE)
     @AuditTrail({ entityType: 'SupportTicketMessage', action: ChangeType.create })
     @ApiOperation({ summary: 'Reply to a ticket' })
     @ApiResponse({ status: 201, description: 'Reply added successfully' })

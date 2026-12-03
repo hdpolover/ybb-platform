@@ -5,6 +5,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import { TooltipProvider } from "@/src/ui/tooltip";
 
+// The navbar is 64px tall and its home, notification and account controls take the last ~280px.
+const TOAST_OFFSET = { top: 8, right: 288 };
+
 function makeQueryClient() {
   return new QueryClient({
     defaultOptions: {
@@ -39,6 +42,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
         {children}
         <Toaster
           position="top-right"
+          // Inside the navbar band, left of its notification and account controls, so a toast never covers them
+          offset={TOAST_OFFSET}
           richColors
           closeButton
           toastOptions={{

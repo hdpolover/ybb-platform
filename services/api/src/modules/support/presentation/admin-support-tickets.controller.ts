@@ -15,7 +15,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
-import { IsArray, IsBoolean, IsEnum, IsOptional, IsString, IsUUID, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsEnum, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { Prisma, SupportTicketPriority, SupportTicketStatus } from '@prisma/client';
 import { JwtAuthGuard } from '@modules/auth/infrastructure/guards/jwt-auth.guard';
@@ -31,6 +31,7 @@ import { assertProgramPermission } from '@shared/guards/admin-permission.guard';
 import { RabbitMQProducerService } from '@shared/infrastructure/rabbitmq/rabbitmq-producer.service';
 import { resolveActiveProgramContact } from '@shared/utils/resolve-active-program-contact';
 import { buildMessagePreview, isAwaitingReply, parseAssigneeFilter, parseSort } from './support-ticket-inbox.helpers';
+import { SUPPORT_MESSAGE_MAX_LENGTH } from './dto/support-ticket.dto';
 
 class SupportTicketAttachmentInputDto {
   @IsString()
@@ -53,6 +54,7 @@ class SupportTicketAttachmentInputDto {
 
 class AdminReplySupportTicketDto {
   @IsString()
+  @MaxLength(SUPPORT_MESSAGE_MAX_LENGTH)
   message: string;
 
   @IsOptional()
