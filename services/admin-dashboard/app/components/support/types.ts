@@ -4,6 +4,7 @@ import type {
   ProgramSupportTicketPriority,
 } from "@/src/shared/api-client";
 import { sanitizeHtml, TEXT_ONLY_TAGS } from "@/lib/sanitize-html";
+import { formatDate, formatDateTime } from "@/lib/utils";
 
 export const STATUS_OPTIONS: ProgramSupportTicketStatus[] = [
   "open",
@@ -14,14 +15,6 @@ export const STATUS_OPTIONS: ProgramSupportTicketStatus[] = [
 ];
 
 export const PRIORITY_OPTIONS: ProgramSupportTicketPriority[] = ["low", "normal", "high", "urgent"];
-
-export const STATUS_LABELS: Record<ProgramSupportTicketStatus, string> = {
-  open: "Open",
-  in_progress: "In Progress",
-  waiting_response: "Waiting Response",
-  resolved: "Resolved",
-  closed: "Closed",
-};
 
 export const STATUS_CONFIG: Record<
   ProgramSupportTicketStatus,
@@ -43,15 +36,6 @@ export const PRIORITY_CONFIG: Record<
   high: { label: "High", badgeVariant: "warning" },
   urgent: { label: "Urgent", badgeVariant: "destructive" },
 };
-
-export function toTitleCase(value: string): string {
-  return value
-    .replace(/[_-]+/g, " ")
-    .trim()
-    .split(/\s+/)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
-    .join(" ");
-}
 
 export function sanitizeRichHtml(value: string): string {
   return sanitizeHtml(value, { allowedTags: TEXT_ONLY_TAGS });
@@ -104,6 +88,14 @@ export function timeAgo(dateStr: string): string {
   if (hrs < 24) return `${hrs}h ago`;
   const days = Math.floor(hrs / 24);
   return `${days}d ago`;
+}
+
+/** Time of day for messages sent today, date + time otherwise (business timezone, like the rest of the admin). */
+export function formatMessageTime(value: string, now: Date = new Date()): string {
+  if (formatDate(value) === formatDate(now)) {
+    return formatDateTime(value, { day: undefined, month: undefined, year: undefined });
+  }
+  return formatDateTime(value);
 }
 
 /** Fired when the ticket list changes so the sidebar badge can refetch its count. */

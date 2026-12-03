@@ -2,7 +2,7 @@
 
 import type { ProgramSupportTicketMessage } from "@/src/shared/api-client";
 import { cn } from "@/lib/utils";
-import { sanitizeRichHtml } from "./types";
+import { formatMessageTime, sanitizeRichHtml } from "./types";
 
 interface MessageBubbleProps {
   message: ProgramSupportTicketMessage;
@@ -49,6 +49,7 @@ function AttachmentItem({ fileUrl, fileName, mimeType }: { fileUrl: string; file
 
 export function MessageBubble({ message, isMainThread = false }: MessageBubbleProps) {
   const sanitized = sanitizeRichHtml(message.message);
+  const sentAt = formatMessageTime(message.createdAt);
 
   if (message.isInternalNote) {
     return (
@@ -58,7 +59,9 @@ export function MessageBubble({ message, isMainThread = false }: MessageBubblePr
             Internal note
           </span>
           <span className="text-[10px] text-amber-600">Not visible to participant</span>
-          <span className="ml-auto text-[10px] text-amber-600">{message.senderName}</span>
+          <span className="ml-auto text-[10px] text-amber-700">
+            {message.senderName} &middot; {sentAt}
+          </span>
         </div>
         <div
           className="prose prose-xs max-w-none text-amber-900"
@@ -85,12 +88,14 @@ export function MessageBubble({ message, isMainThread = false }: MessageBubblePr
       <div className={cn("flex justify-end", isMainThread && "px-1")}>
         <div className="max-w-[80%] space-y-1.5">
           <div className="flex items-center justify-end gap-2">
-            <span className="text-[10px] text-zinc-400">{message.senderName}</span>
+            <span className="text-[11px] text-zinc-500">
+              {message.senderName} &middot; {sentAt}
+            </span>
             <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-blue-100 text-[10px] font-bold text-blue-700">
               A
             </span>
           </div>
-          <div className="rounded-2xl rounded-tr-sm bg-blue-500 px-3.5 py-2.5 text-xs text-white shadow-sm">
+          <div className="rounded-2xl rounded-tr-sm bg-blue-600 px-3.5 py-2.5 text-xs text-white">
             <div
               className="prose prose-xs prose-invert max-w-none"
               dangerouslySetInnerHTML={{ __html: sanitized }}
@@ -120,9 +125,11 @@ export function MessageBubble({ message, isMainThread = false }: MessageBubblePr
           <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-zinc-200 text-[10px] font-bold text-zinc-600">
             P
           </span>
-          <span className="text-[10px] text-zinc-400">{message.senderName}</span>
+          <span className="text-[11px] text-zinc-500">
+            {message.senderName} &middot; {sentAt}
+          </span>
         </div>
-        <div className="rounded-2xl rounded-tl-sm bg-zinc-100 px-3.5 py-2.5 text-xs text-zinc-800 shadow-sm">
+        <div className="rounded-2xl rounded-tl-sm bg-zinc-100 px-3.5 py-2.5 text-xs text-zinc-800">
           <div
             className="prose prose-xs max-w-none"
             dangerouslySetInnerHTML={{ __html: sanitized }}
