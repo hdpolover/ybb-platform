@@ -15,6 +15,11 @@ export const AMBASSADOR_WRITE_PERMISSIONS = ['participants:write', 'program:writ
 // ambassador read routes is gated by that one rule. A superset of the write set.
 export const AMBASSADOR_READ_PERMISSIONS = ['participants:read', ...AMBASSADOR_WRITE_PERMISSIONS];
 
+// The monthly affiliate recap only: names, referral codes and counts, no
+// ambassador email and no participant data. 'ambassadors:recap' alone opens this
+// one route and nothing else (dashboard menu rule "ambassadors-recap").
+export const AMBASSADOR_RECAP_PERMISSIONS = ['ambassadors:recap', ...AMBASSADOR_READ_PERMISSIONS];
+
 /**
  * The programmes the admin HOLDS, the starting point of ambassador visibility.
  *

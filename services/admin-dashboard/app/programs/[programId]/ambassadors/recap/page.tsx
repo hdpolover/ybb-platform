@@ -4,6 +4,8 @@ import { use, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Download, RefreshCw, Users } from "lucide-react";
 import { useAuth } from "@/app/contexts/AuthContext";
+import { useProgramWriteAccess } from "@/app/hooks/useProgramWriteAccess";
+import { getRequiredPermissionsForMenuItem } from "@/lib/admin-access";
 import {
   getAmbassadorRecap,
   type AmbassadorRecapResponse,
@@ -21,6 +23,7 @@ import { FilterSelect } from "@/src/ui/select";
 import { Input } from "@/src/ui/input";
 
 const RECENT_MONTH_COUNT = 6;
+const AMBASSADORS_MENU_PERMISSIONS = getRequiredPermissionsForMenuItem("ambassadors");
 
 const STAGE_OPTIONS: Array<{ value: AmbassadorRecapStage; label: string }> = [
   { value: "referred", label: "Referred" },
@@ -56,6 +59,8 @@ export default function AmbassadorRecapPage({
 }) {
   const { programId } = use(params);
   const { accessiblePrograms } = useAuth();
+  // A recap-only admin (ambassadors:recap) cannot open the ambassador list, so no link to it.
+  const canOpenAmbassadors = useProgramWriteAccess(programId, AMBASSADORS_MENU_PERMISSIONS);
 
   const program = useMemo(
     () => accessiblePrograms.find((item) => item.programId === programId || item.programSlug === programId),
@@ -137,13 +142,15 @@ export default function AmbassadorRecapPage({
         title="Affiliate Recap"
         description={`Monthly ambassador stage counts for ${program?.programName ?? "this programme"} — replaces the manual "REKAP AFFILIATE" spreadsheet.`}
         breadcrumb={
-          <Link
-            href={`/programs/${programId}/ambassadors`}
-            className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-700"
-          >
-            <ArrowLeft className="h-3 w-3" />
-            Back to Ambassadors
-          </Link>
+          canOpenAmbassadors ? (
+            <Link
+              href={`/programs/${programId}/ambassadors`}
+              className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-700"
+            >
+              <ArrowLeft className="h-3 w-3" />
+              Back to Ambassadors
+            </Link>
+          ) : undefined
         }
         actions={
           <div className="flex gap-2">
