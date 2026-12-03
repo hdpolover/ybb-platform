@@ -293,7 +293,8 @@ export class AdminSupportTicketsController {
             orderBy: { createdAt: 'desc' },
           },
         },
-        orderBy: { createdAt: 'desc' },
+        // Last activity first, so a fresh reply on an old ticket is on page 1
+        orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
         skip: (page - 1) * limit,
         take: limit,
       }),

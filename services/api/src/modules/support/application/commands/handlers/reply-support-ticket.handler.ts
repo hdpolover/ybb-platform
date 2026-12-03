@@ -80,20 +80,22 @@ export class ReplySupportTicketHandler implements ICommandHandler<ReplySupportTi
                     },
                 });
 
-                // Reopen and clear the resolved/closed fields, as the admin status update does
-                if (shouldReopen) {
-                    await repos.tx.supportTicket.update({
-                        where: { id: ticket.id },
-                        data: {
+                // Every reply moves updatedAt (the admin list sorts by it); reopening also clears
+                // the resolved/closed fields, as the admin status update does
+                await repos.tx.supportTicket.update({
+                    where: { id: ticket.id },
+                    data: {
+                        updatedAt: new Date(),
+                        ...(shouldReopen && {
                             status: SupportTicketStatus.open,
                             resolvedAt: null,
                             resolvedBy: null,
                             closedAt: null,
                             closedBy: null,
                             closedReason: null,
-                        },
-                    });
-                }
+                        }),
+                    },
+                });
             },
             { name: 'support-ticket-reply', timeout: 3000 }
         );
