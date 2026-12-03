@@ -9,6 +9,7 @@ import { AccountMenu } from "../../components/navbar/AccountMenu";
 import { programNavSections } from "@/lib/nav-config";
 import { buildPermissionSet, filterProgramNavSectionsByPermissions } from "@/lib/admin-access";
 import { listProgramSupportTickets } from "@/src/shared/api-client";
+import { SUPPORT_TICKETS_CHANGED } from "@/app/components/support/types";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -54,20 +55,26 @@ export default function ProgramLayout({
     return UUID_PATTERN.test(programId) ? programId : null;
   }, [accessiblePrograms, programId]);
 
-  // Open support ticket count for the nav badge.
+  // Open support ticket count for the nav badge. Loads once, then again whenever the
+  // support screen reports a change (reply, status change, delete) via SUPPORT_TICKETS_CHANGED.
   const [openTicketCount, setOpenTicketCount] = useState(0);
   useEffect(() => {
     if (!ticketProgramId) return;
     let isMounted = true;
-    listProgramSupportTickets(ticketProgramId, { status: "open", limit: 1 })
-      .then((res) => {
-        if (isMounted) setOpenTicketCount(res.meta?.total ?? 0);
-      })
-      .catch(() => {
-        // Non-critical
-      });
+    const loadOpenCount = () => {
+      listProgramSupportTickets(ticketProgramId, { status: "open", limit: 1 })
+        .then((res) => {
+          if (isMounted) setOpenTicketCount(res.meta?.total ?? 0);
+        })
+        .catch(() => {
+          // Non-critical
+        });
+    };
+    loadOpenCount();
+    window.addEventListener(SUPPORT_TICKETS_CHANGED, loadOpenCount);
     return () => {
       isMounted = false;
+      window.removeEventListener(SUPPORT_TICKETS_CHANGED, loadOpenCount);
     };
   }, [ticketProgramId]);
 

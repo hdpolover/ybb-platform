@@ -804,6 +804,21 @@ export type ProgramSupportTicketMessage = {
   attachments: ProgramSupportTicketAttachment[];
 };
 
+export type ProgramSupportTicketAssignee = {
+  id: string;
+  name: string | null;
+};
+
+export type ProgramSupportTicketLastMessage = {
+  preview: string;
+  isFromAdmin: boolean;
+  createdAt: string;
+};
+
+export type ProgramSupportTicketSort = "recent" | "waiting";
+
+export type ProgramSupportTicketCounts = Record<ProgramSupportTicketStatus | "all", number>;
+
 export type ProgramSupportTicketSummary = {
   id: string;
   ticketNumber: string;
@@ -820,6 +835,11 @@ export type ProgramSupportTicketSummary = {
     fullName: string;
     email: string;
   } | null;
+  // Newer API fields: optional so the dashboard tolerates the old API during a deploy.
+  isPinned?: boolean;
+  assignee?: ProgramSupportTicketAssignee | null;
+  lastMessage?: ProgramSupportTicketLastMessage | null;
+  awaitingReply?: boolean;
 };
 
 export type ProgramSupportTicketDetail = {
@@ -834,6 +854,8 @@ export type ProgramSupportTicketDetail = {
   resolution: string | null;
   closedReason: string | null;
   assignedTo: string | null;
+  isPinned?: boolean;
+  assignee?: ProgramSupportTicketAssignee | null;
   createdAt: string;
   updatedAt: string;
   resolvedAt: string | null;
@@ -2572,6 +2594,9 @@ export function listProgramSupportTickets(
     status?: ProgramSupportTicketStatus;
     priority?: ProgramSupportTicketPriority;
     search?: string;
+    sort?: ProgramSupportTicketSort;
+    /** "me", "unassigned" or an admin UUID from listProgramSupportTicketAssignees. */
+    assignee?: string;
   },
 ): Promise<Paginated<ProgramSupportTicketSummary>> {
   const q = new URLSearchParams();
@@ -2580,8 +2605,31 @@ export function listProgramSupportTickets(
   if (params?.status) q.set("status", params.status);
   if (params?.priority) q.set("priority", params.priority);
   if (params?.search) q.set("search", params.search);
+  if (params?.sort) q.set("sort", params.sort);
+  if (params?.assignee) q.set("assignee", params.assignee);
   return requestPaginated<ProgramSupportTicketSummary>(
     `/admin/programs/${encodeURIComponent(programId)}/support-tickets?${q}`,
+  );
+}
+
+export function getProgramSupportTicketCounts(
+  programId: string,
+  params?: { search?: string; priority?: ProgramSupportTicketPriority; assignee?: string },
+): Promise<ProgramSupportTicketCounts> {
+  const q = new URLSearchParams();
+  if (params?.search) q.set("search", params.search);
+  if (params?.priority) q.set("priority", params.priority);
+  if (params?.assignee) q.set("assignee", params.assignee);
+  return request<ProgramSupportTicketCounts>(
+    `/admin/programs/${encodeURIComponent(programId)}/support-tickets/counts?${q}`,
+  );
+}
+
+export function listProgramSupportTicketAssignees(
+  programId: string,
+): Promise<Array<{ id: string; name: string }>> {
+  return request<Array<{ id: string; name: string }>>(
+    `/admin/programs/${encodeURIComponent(programId)}/support-tickets/assignees`,
   );
 }
 
@@ -2619,6 +2667,7 @@ export function updateProgramSupportTicket(
     status?: ProgramSupportTicketStatus;
     priority?: ProgramSupportTicketPriority;
     assignedTo?: string | null;
+    pinned?: boolean;
     resolution?: string | null;
     closedReason?: string | null;
   },
