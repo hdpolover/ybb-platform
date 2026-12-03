@@ -117,9 +117,11 @@ export function homeProgramInBrands(brandIds: readonly string[]): Prisma.Program
  * brand does not count. It fails with the same ForbiddenException that
  * assertProgramPermission raises.
  *
- * Returns the caller's held programme ids (null for platform) so the route can
- * keep referral rows and the participants in them scoped to those programmes:
- * the brand-wide visibility covers the ambassador row only.
+ * Returns the programme ids (null for platform) the route must keep referral
+ * rows and the participants in them scoped to: the brand-wide visibility covers
+ * the ambassador row only. With requiredPermissions that is the held programmes
+ * carrying one of them, not every held programme, so a grant on one edition
+ * never opens the participants of another.
  */
 export async function assertAmbassadorAccess(
   prismaRead: PrismaReadService,
@@ -145,6 +147,7 @@ export async function assertAmbassadorAccess(
   // After the 404, so ids still cannot be probed across brands.
   if (requiredPermissions) {
     await assertBrandPermission(prismaRead, actor, brandId, requiredPermissions);
+    return programIdsWithPermission(prismaRead, actor, allowedProgramIds, requiredPermissions);
   }
   return allowedProgramIds;
 }

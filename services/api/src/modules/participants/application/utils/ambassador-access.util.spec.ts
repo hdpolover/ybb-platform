@@ -349,6 +349,27 @@ describe('assertAmbassadorAccess with read permissions', () => {
     it('passes a platform admin', async () => {
         await expect(check(platformAdmin)).resolves.toBeUndefined();
     });
+
+    // The returned ids scope the referral rows (participant names and emails).
+    // Read on A1 opens the ambassador, which is brand-wide, but must not open
+    // the participants of A2, where the caller holds a grant without read.
+    it('returns only the held programmes that carry a read permission', async () => {
+        const admin = {
+            ...assignedAdmin(['prog-A1', 'prog-A2']),
+            adminPrograms: [
+                { programId: 'prog-A1', permissions: ['participants:read'] },
+                { programId: 'prog-A2', permissions: ['review:read'] },
+            ],
+        };
+        const scope = await assertAmbassadorAccess(makePrisma(admin, { ambassador: homedIn('prog-A2') }), actor, 'amb-1', AMBASSADOR_READ_PERMISSIONS);
+        expect(scope).toEqual(['prog-A1']);
+    });
+
+    it('returns every held programme when the role itself carries a read permission, and null for platform', async () => {
+        const prisma = makePrisma(assignedAdmin(['prog-A1', 'prog-A2'], ['participants:read']), { ambassador: homedIn('prog-A1') });
+        await expect(assertAmbassadorAccess(prisma, actor, 'amb-1', AMBASSADOR_READ_PERMISSIONS)).resolves.toEqual(['prog-A1', 'prog-A2']);
+        await expect(assertAmbassadorAccess(makePrisma(platformAdmin, { ambassador: homedIn('prog-A1') }), actor, 'amb-1', AMBASSADOR_READ_PERMISSIONS)).resolves.toBeNull();
+    });
 });
 
 describe('resolveAmbassadorReadScope', () => {
