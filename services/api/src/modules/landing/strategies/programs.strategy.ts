@@ -244,7 +244,8 @@ export class ProgramsStrategy implements ILandingPageStrategy {
                 brand: {
                     select: {
                         name: true,
-                        logoUrl: true
+                        logoUrl: true,
+                        websiteUrl: true
                     }
                 }
             }
@@ -571,6 +572,9 @@ export class ProgramsStrategy implements ILandingPageStrategy {
                         thumbnail: p.thumbnailUrl,
                         brand_name: p.brand.name,
                         brand_logo: p.brand.logoUrl,
+                        // Another brand's program lives on that brand's domain: the
+                        // client must link there, not to /programs/<slug> on this one.
+                        brand_url: p.brand.websiteUrl || null,
                         start_date: p.startDate,
                         location: p.location
                     }))
