@@ -52,8 +52,8 @@ export function TicketDetailHeader({
             <span className="shrink-0 font-mono text-[11px] text-zinc-400">{ticket.ticketNumber}</span>
             {ticket.participant ? (
               <>
-                <span className="min-w-0 truncate">{ticket.participant.fullName}</span>
-                <span className="min-w-0 truncate text-zinc-400">{ticket.participant.email}</span>
+                <span className="min-w-0 truncate" title={ticket.participant.fullName}>{ticket.participant.fullName}</span>
+                <span className="min-w-0 truncate text-zinc-400" title={ticket.participant.email}>{ticket.participant.email}</span>
                 {participantHref ? (
                   <Link
                     href={participantHref}
