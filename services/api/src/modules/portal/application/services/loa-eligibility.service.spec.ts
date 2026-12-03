@@ -7,12 +7,14 @@ describe('LoaEligibilityService', () => {
   let mockPrisma: {
     participantApplication: { findFirst: jest.Mock; findMany: jest.Mock };
     loaReleaseBatch: { findFirst: jest.Mock };
+    applicationInvoice: { findMany: jest.Mock };
   };
 
   beforeEach(async () => {
     mockPrisma = {
       participantApplication: { findFirst: jest.fn(), findMany: jest.fn() },
       loaReleaseBatch: { findFirst: jest.fn() },
+      applicationInvoice: { findMany: jest.fn() },
     };
 
     const module = await Test.createTestingModule({
@@ -169,6 +171,77 @@ describe('LoaEligibilityService', () => {
   // These assertions used to live on LoaDownloadService. They belong here now:
   // the candidate query is shared so the documents list and the download
   // endpoint cannot disagree about what is downloadable.
+  // The window means "paid the REGISTRATION fee in this window". A later program-fee payment
+  // must not pull someone into a second batch. These fakes apply the fee-type clause the way
+  // Prisma would, so they fail if the query stops asking for registration-fee invoices only.
+  describe('registration-fee-only window', () => {
+    const invoiceFixtures = (feeTypes: Array<[string, string]>) =>
+      feeTypes.map(([feeType, paidAt]) => ({ feeType, paidAt: new Date(paidAt) }));
+
+    const applyFeeTypeFilter = (
+      fixtures: Array<{ feeType: string; paidAt: Date }>,
+      where: { pricingTier?: { feeType?: string } } | undefined,
+    ) =>
+      fixtures
+        .filter((i) => !where?.pricingTier?.feeType || i.feeType === where.pricingTier.feeType)
+        .map(({ paidAt }) => ({ paidAt }));
+
+    it('is not eligible when the only paid invoice is a program fee', async () => {
+      const fixtures = invoiceFixtures([['program_fee_1', '2026-06-10']]);
+      mockPrisma.participantApplication.findFirst.mockImplementation(
+        async (args: { select: { invoices: { where: never } } }) => ({
+          status: 'submitted',
+          submittedAt: new Date('2026-06-15'),
+          invoices: applyFeeTypeFilter(fixtures, args.select.invoices.where),
+        }),
+      );
+      mockPrisma.loaReleaseBatch.findFirst.mockResolvedValue({ id: 'batch-5' });
+
+      const result = await service.checkEligibility('app-1', 'prog-1');
+
+      expect(result).toEqual({ eligible: false });
+      expect(mockPrisma.loaReleaseBatch.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('is not eligible via the known-application path when the only paid invoice is a program fee', async () => {
+      const fixtures = invoiceFixtures([['program_fee_1', '2026-06-10']]);
+      mockPrisma.applicationInvoice.findMany.mockImplementation(
+        async (args: { where: never }) => applyFeeTypeFilter(fixtures, args.where),
+      );
+      mockPrisma.loaReleaseBatch.findFirst.mockResolvedValue({ id: 'batch-5' });
+
+      const result = await service.checkEligibility('app-1', 'prog-1', {
+        status: 'submitted',
+        submittedAt: new Date('2026-06-15'),
+      });
+
+      expect(result).toEqual({ eligible: false });
+      expect(mockPrisma.loaReleaseBatch.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('matches on the registration payment date even with a later program fee outside the window', async () => {
+      const fixtures = invoiceFixtures([
+        ['registration_fee', '2026-02-10'],
+        ['program_fee_1', '2026-06-10'],
+      ]);
+      mockPrisma.participantApplication.findFirst.mockImplementation(
+        async (args: { select: { invoices: { where: never } } }) => ({
+          status: 'submitted',
+          submittedAt: new Date('2026-02-15'),
+          invoices: applyFeeTypeFilter(fixtures, args.select.invoices.where),
+        }),
+      );
+      mockPrisma.loaReleaseBatch.findFirst.mockResolvedValue({ id: 'batch-1' });
+
+      const result = await service.checkEligibility('app-1', 'prog-1');
+
+      expect(result).toEqual({ eligible: true, batchId: 'batch-1' });
+      expect(mockPrisma.loaReleaseBatch.findFirst.mock.calls[0][0].where.OR).toEqual([
+        { paymentFrom: { lte: new Date('2026-02-10') }, paymentTo: { gte: new Date('2026-02-10') } },
+      ]);
+    });
+  });
+
   describe('resolveEligibleApplications', () => {
     const eligible = { eligible: true, batchId: 'batch-1' };
 

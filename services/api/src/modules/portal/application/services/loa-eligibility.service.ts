@@ -23,7 +23,7 @@ const ELIGIBLE_APPLICATION_STATUSES = ['submitted', 'accepted'] as const;
  * program whose `[paymentFrom, paymentTo]` window contains one of the
  * application's PAYMENT dates (inclusive on both bounds).
  *
- * The window is matched against a paid invoice, not against `submittedAt`, and
+ * The window is matched against a paid registration-fee invoice, not against `submittedAt`, and
  * that has to stay in step with how a batch CHOOSES its recipients
  * (buildLoaEligibleApplicationWhere). While the two disagreed, a batch selected
  * by payment date would notify someone whose submission fell outside the same
@@ -68,7 +68,12 @@ export class LoaEligibilityService {
       }
 
       const invoices = await this.prisma.applicationInvoice.findMany({
-        where: { applicationId, status: 'paid', paidAt: { not: null } },
+        where: {
+          applicationId,
+          status: 'paid',
+          paidAt: { not: null },
+          pricingTier: { feeType: 'registration_fee' },
+        },
         select: { paidAt: true },
       });
       paidAts = invoices
@@ -80,12 +85,17 @@ export class LoaEligibilityService {
         select: {
           status: true,
           submittedAt: true,
-          // Every payment this application has made. A batch covers the
+          // Every REGISTRATION-FEE payment (a program-fee payment must not open a
+          // second window, same as the recipient query). A batch covers the
           // application if its window contains ANY of them - the same `some`
           // semantics the recipient query uses, so one payment before the window
           // and another inside it still counts as covered.
           invoices: {
-            where: { status: 'paid', paidAt: { not: null } },
+            where: {
+              status: 'paid',
+              paidAt: { not: null },
+              pricingTier: { feeType: 'registration_fee' },
+            },
             select: { paidAt: true },
           },
         },
