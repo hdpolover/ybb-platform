@@ -1292,7 +1292,7 @@ function CopyCellButton({
 function AmbassadorBadge({
   ambassador,
 }: {
-  ambassador: { referralCode: string; isActive: boolean; isSameProgram: boolean };
+  ambassador: { isActive: boolean; isSameProgram: boolean };
 }) {
   const activeClass = ambassador.isActive
     ? ambassador.isSameProgram
@@ -1303,9 +1303,9 @@ function AmbassadorBadge({
   const label = ambassador.isSameProgram ? "Ambassador" : "Amb. (other prog.)";
   const title = ambassador.isActive
     ? ambassador.isSameProgram
-      ? `Ambassador for this program (code: ${ambassador.referralCode})`
-      : `Ambassador for a different program (code: ${ambassador.referralCode})`
-    : `Inactive ambassador (code: ${ambassador.referralCode})`;
+      ? "Ambassador for this program"
+      : "Ambassador for a different program"
+    : "Inactive ambassador";
 
   return (
     <span
@@ -1314,8 +1314,6 @@ function AmbassadorBadge({
     >
       {label}
       {!ambassador.isActive && " (inactive)"}
-      {" "}
-      <span className="ml-1 font-mono">{ambassador.referralCode}</span>
     </span>
   );
 }
