@@ -690,7 +690,8 @@ export class AdminSupportTicketsController {
 
     if (dto.assignedTo) {
       const assignable = await this.findAssignableAdmins(programId);
-      if (dto.assignedTo !== adminId && !assignable.some((admin) => admin.id === dto.assignedTo)) {
+      const requestedId = dto.assignedTo.toLowerCase();
+      if (requestedId !== adminId && !assignable.some((admin) => admin.id === requestedId)) {
         throw new BadRequestException('assignedTo must be an admin assigned to this program.');
       }
     }

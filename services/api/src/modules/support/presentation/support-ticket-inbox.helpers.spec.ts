@@ -14,6 +14,13 @@ describe('buildMessagePreview', () => {
     expect(buildMessagePreview('a'.repeat(300))).toHaveLength(140);
   });
 
+  it('stays fast on a huge hostile body (only the head is converted)', () => {
+    const startedAt = Date.now();
+    buildMessagePreview('<'.repeat(100_000));
+    buildMessagePreview(`\n${' '.repeat(100_000)}`);
+    expect(Date.now() - startedAt).toBeLessThan(500);
+  });
+
   it('returns an empty string for a tag-only message', () => {
     expect(buildMessagePreview('<p> </p>')).toBe('');
   });

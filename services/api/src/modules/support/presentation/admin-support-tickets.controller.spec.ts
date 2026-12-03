@@ -249,6 +249,19 @@ describe('AdminSupportTicketsController counts', () => {
   });
 });
 
+describe('AdminSupportTicketsController inbox read routes need program access', () => {
+  it('counts and assignees refuse an admin not assigned to the program before any query', async () => {
+    const { controller, prisma } = buildInbox();
+    prisma.admin.findUnique.mockResolvedValue({ id: 'admin-1', fullName: 'Me Admin', adminPrograms: [] });
+
+    await expect(controller.counts(USER, PROGRAM_ID)).rejects.toThrow('You are not assigned to this program.');
+    await expect(controller.assignees(USER, PROGRAM_ID)).rejects.toThrow('You are not assigned to this program.');
+
+    expect(prisma.supportTicket.groupBy).not.toHaveBeenCalled();
+    expect(prisma.admin.findMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('AdminSupportTicketsController assignees', () => {
   it('lists live, active admins of the program by name, plus the caller, names only', async () => {
     const { controller, prisma } = buildInbox(['support:read']);
