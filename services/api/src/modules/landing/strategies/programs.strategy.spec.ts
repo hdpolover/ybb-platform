@@ -6,6 +6,16 @@ import { CacheService } from '../../../shared/infrastructure/cache/cache.service
 describe('ProgramsStrategy', () => {
     let strategy: ProgramsStrategy;
 
+    // The fixtures model MEYS 6th (closes 2026-11-30) and 7th open at the same
+    // time. Pin "now" inside that overlap: on the real clock these tests started
+    // failing the day the 6th's window passed.
+    beforeAll(() => {
+        jest.useFakeTimers({ now: new Date('2026-10-01T00:00:00.000Z') });
+    });
+    afterAll(() => {
+        jest.useRealTimers();
+    });
+
     const mockPrismaService = {
         program: {
             findFirst: jest.fn(),
@@ -258,6 +268,63 @@ describe('ProgramsStrategy', () => {
                 }),
             ]),
         );
+    });
+
+    // Google indexed middleeastyouthsummit.com/programs/china-youth-summit-2027:
+    // the client only had a slug, so its link stayed on the current brand's domain.
+    it('gives each other_programs item the owning brand url so the client can link to that brand domain', async () => {
+        mockPrismaService.program.findFirst.mockResolvedValue({
+            id: 'program-meys',
+            name: 'Middle East Youth Summit 7th',
+            slug: 'middle-east-youth-summit-7th',
+            description: '',
+            shortDescription: '',
+            location: 'Dubai',
+            programFormat: 'in_person',
+            startDate: new Date('2027-02-01T00:00:00.000Z'),
+            endDate: new Date('2027-02-04T00:00:00.000Z'),
+            registrationOpenDate: null,
+            registrationCloseDate: null,
+            schedules: [],
+            timeline: [],
+            faqs: [],
+            resources: [],
+            pricingTiers: [],
+            objectives: [],
+            subthemes: [],
+            tags: [],
+        });
+        const otherProgram = {
+            id: 'program-cys',
+            name: 'China Youth Summit 2027',
+            slug: 'china-youth-summit-2027',
+            thumbnailUrl: null,
+            startDate: new Date('2027-06-28T00:00:00.000Z'),
+            endDate: new Date('2027-07-01T00:00:00.000Z'),
+            location: 'Shenzhen, China',
+        };
+        mockPrismaService.program.findMany.mockImplementation((args: any) =>
+            Promise.resolve(
+                args?.where?.brandId?.not
+                    ? [
+                          { ...otherProgram, brand: { name: 'China Youth Summit', logoUrl: null, websiteUrl: 'https://chinayouthsummit.com' } },
+                          { ...otherProgram, id: 'program-x', slug: 'no-site', brand: { name: 'No Site', logoUrl: null, websiteUrl: '' } },
+                      ]
+                    : [],
+            ),
+        );
+
+        const result: any = await strategy.getData({ id: 'brand-meys', name: 'Middle East Youth Summit' } as any);
+
+        const otherPrograms = result.sections.find((section: { type: string }) => section.type === 'other_programs');
+        expect(otherPrograms.content.items).toEqual([
+            expect.objectContaining({ slug: 'china-youth-summit-2027', brand_url: 'https://chinayouthsummit.com' }),
+            expect.objectContaining({ slug: 'no-site', brand_url: null }),
+        ]);
+        const otherProgramsQuery = mockPrismaService.program.findMany.mock.calls.find(
+            ([args]: any[]) => args?.where?.brandId?.not,
+        );
+        expect(otherProgramsQuery[0].select.brand.select.websiteUrl).toBe(true);
     });
 
     // MEYS 6th/7th concurrent-active-programs bug: hero/overview/activities/
