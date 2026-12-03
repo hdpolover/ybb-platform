@@ -380,12 +380,12 @@ export function RubricBuilderClient() {
   // Same rule as the "Rubric" nav item; the API re-checks program scope.
   const canManageRubric = useMemo(
     () =>
-      accessConfig.isSuperAdmin ||
+      accessConfig.canAccessPlatform ||
       hasRequiredPermissions(
         buildPermissionSet(adminProfile, programId),
         getRequiredPermissionsForMenuItem("scoring-rubric"),
       ),
-    [accessConfig.isSuperAdmin, adminProfile, programId],
+    [accessConfig.canAccessPlatform, adminProfile, programId],
   );
 
   const [copyTemplateOpen, setCopyTemplateOpen] = useState(false);

@@ -509,7 +509,7 @@ export function ProgramDashboard({ selectedProgramId }: ProgramDashboardProps) {
   const [loadingTickets, setLoadingTickets] = useState(true);
 
   // selectedProgramId may be a program slug; operational APIs need the UUID.
-  const { accessiblePrograms, adminProfile } = useAuth();
+  const { accessiblePrograms, adminProfile, accessConfig } = useAuth();
   const resolvedProgramId = useMemo(() => {
     const match = accessiblePrograms.find(
       (program) =>
@@ -521,8 +521,9 @@ export function ProgramDashboard({ selectedProgramId }: ProgramDashboardProps) {
   // Same permission the program settings page requires; the API re-checks scope.
   const canCreateCampaign = useMemo(
     () =>
+      accessConfig.canAccessPlatform ||
       hasRequiredPermissions(buildPermissionSet(adminProfile, resolvedProgramId), ["program:write"]),
-    [adminProfile, resolvedProgramId],
+    [accessConfig.canAccessPlatform, adminProfile, resolvedProgramId],
   );
 
   // KPI data (feeds the top stat strip)
