@@ -49,6 +49,7 @@ export const permissionCategories: PermissionCategoryDefinition[] = [
     permissions: [
       { key: "participants:read", label: "View participants", description: "Access participant and ambassador records." },
       { key: "participants:write", label: "Manage participants", description: "Update participant and ambassador records." },
+      { key: "ambassadors:recap", label: "View affiliate recap", description: "Open the monthly affiliate recap: referral counts per ambassador. Opens no ambassador or participant screens." },
       { key: "support:read", label: "View support", description: "Read support tickets and participant issues." },
       { key: "support:write", label: "Manage support", description: "Respond to and manage support tickets." },
       { key: "support:impersonate", label: "View as participant", description: "Open a read-only view of a participant's portal for support." },
@@ -122,6 +123,8 @@ const menuPermissionRules: Record<string, string[]> = {
   "scoring-rubric": ["program:write"],
   participants: ["participants:read", "participants:write", "applications:read", "program:write"],
   ambassadors: ["participants:read", "participants:write", "program:write"],
+  // AMBASSADOR_RECAP_PERMISSIONS in services/api ambassador-access.util.ts.
+  "ambassadors-recap": ["ambassadors:recap", "participants:read", "participants:write", "program:write"],
   "support-tickets": ["support:read", "support:write", "admin.manage"],
   "media-library": ["media:read", "media:write", "content:read", "content:write", "program:write"],
   submissions: ["applications:read", "applications:write", "review:read", "review:write", "program:write"],

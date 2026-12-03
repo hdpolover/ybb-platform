@@ -212,6 +212,22 @@ describe('AmbassadorAdminController', () => {
       await expect(controller.getReferrals('amb-1', scopedActor, 1)).resolves.toBeDefined();
     });
 
+    it('lets ambassadors:recap open the recap and nothing else', async () => {
+      mockPrismaRead.admin.findUnique.mockResolvedValue(holding([{ programId: recapProgramId }], ['ambassadors:recap']));
+
+      await expect(controller.getRecap(scopedActor, { programId: recapProgramId })).resolves.toBeDefined();
+      await expect(controller.findAll(scopedActor, recapProgramId)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(controller.findAll(scopedActor)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(controller.findOne('amb-1', scopedActor, {})).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(controller.getReferrals('amb-1', scopedActor, 1)).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('keeps ambassadors:recap inside the programmes the admin holds', async () => {
+      mockPrismaRead.admin.findUnique.mockResolvedValue(holding([{ programId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' }], ['ambassadors:recap']));
+
+      await expect(controller.getRecap(scopedActor, { programId: recapProgramId })).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
     it('counts a read grant that sits on the programme row, not the role', async () => {
       mockPrismaRead.admin.findUnique.mockResolvedValue(holding([{ programId: recapProgramId, permissions: ['participants:read'] }]));
 

@@ -45,7 +45,7 @@ import {
 } from './dto/ambassador.dto';
 import { PrismaReadService } from '@shared/infrastructure/prisma/prisma-read.service';
 import { CurrentUser, CurrentUserData } from '@shared/decorators/current-user.decorator';
-import { AMBASSADOR_READ_PERMISSIONS, AMBASSADOR_WRITE_PERMISSIONS, assertAmbassadorAccess, assertAmbassadorCreateAccess, resolveAmbassadorProgramScope, resolveAmbassadorReadScope, resolveBrandIdsOfPrograms } from '../application/utils/ambassador-access.util';
+import { AMBASSADOR_READ_PERMISSIONS, AMBASSADOR_RECAP_PERMISSIONS, AMBASSADOR_WRITE_PERMISSIONS, assertAmbassadorAccess, assertAmbassadorCreateAccess, resolveAmbassadorProgramScope, resolveAmbassadorReadScope, resolveBrandIdsOfPrograms } from '../application/utils/ambassador-access.util';
 import { assertProgramPermission } from '@shared/guards/admin-permission.guard';
 import { buildWibDateRangeFilter, parseWibFilterDate, startOfWibMonth, addWibMonths, endOfWibDay, wibMonthKey } from '@shared/utils/wib-time';
 
@@ -250,7 +250,7 @@ export class AmbassadorAdminController {
     if (allowedProgramIds !== null && !allowedProgramIds.includes(resolvedProgramId)) {
       throw new ForbiddenException('You do not have access to this program.');
     }
-    await assertProgramPermission(this.prismaRead, actor, resolvedProgramId, AMBASSADOR_READ_PERMISSIONS);
+    await assertProgramPermission(this.prismaRead, actor, resolvedProgramId, AMBASSADOR_RECAP_PERMISSIONS);
 
     // The same brand rule the list applies: an ambassador homed in any live
     // programme of this programme's brand belongs on its recap. No resolvable

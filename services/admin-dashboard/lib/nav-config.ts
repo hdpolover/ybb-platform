@@ -191,6 +191,12 @@ export const programNavSections: NavSection[] = [
         icon: UserPlus,
       },
       {
+        id: "ambassadors-recap",
+        label: "Affiliate Recap",
+        href: "ambassadors/recap",
+        icon: TrendingUp,
+      },
+      {
         id: "support-tickets",
         label: "Support Tickets",
         href: "support-tickets",

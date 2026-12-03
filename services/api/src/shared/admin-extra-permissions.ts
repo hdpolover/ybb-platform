@@ -33,6 +33,7 @@ export const EXTRA_PERMISSION_KEYS: readonly string[] = [
   'review:write',
   'participants:read',
   'participants:write',
+  'ambassadors:recap',
   'support:read',
   'support:write',
   'support:impersonate',

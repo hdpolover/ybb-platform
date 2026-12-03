@@ -15,6 +15,7 @@ const ROLES: Record<string, string[]> = {
   digitalMarketing: ["participants:read", "participants:write", "support:write", "support:read", "payments:read", "announcements:read", "media:write"],
   reviewer: ["program:read", "applications:read", "applications:write", "review:read", "review:write", "documents:read"],
   programAdmin: ["program:read", "program:write", "applications:read", "applications:write", "participants:read", "participants:write", "payments:read", "documents:read", "announcements:read", "media:read"],
+  affiliateRecap: ["ambassadors:recap"],
 };
 
 const can = (role: string, action: keyof typeof programWritePermissions) =>
@@ -114,6 +115,14 @@ describe("menu rules against prod roles", () => {
     ["programAdmin", "reminders", true],
     ["newsWriter", "reminders", false],
     ["reviewer", "reminders", false],
+    // ambassadors:recap opens the recap and nothing that shows ambassador emails or participants.
+    ["affiliateRecap", "ambassadors-recap", true],
+    ["affiliateRecap", "ambassadors", false],
+    ["affiliateRecap", "participants", false],
+    ["affiliateRecap", "analytics", false],
+    ["digitalMarketing", "ambassadors-recap", true],
+    ["programAdmin", "ambassadors-recap", true],
+    ["reviewer", "ambassadors-recap", false],
   ] as const)("%s sees %s: %s", (role, menuId, expected) => {
     expect(sees(role, menuId)).toBe(expected);
   });
