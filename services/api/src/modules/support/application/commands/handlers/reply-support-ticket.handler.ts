@@ -11,6 +11,13 @@ import { RabbitMQProducerService } from '@shared/infrastructure/rabbitmq/rabbitm
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
 import { resolveActiveProgramContact } from '@shared/utils/resolve-active-program-contact';
 
+// A participant reply on any of these statuses puts the ticket back in front of support.
+const REOPENED_BY_PARTICIPANT_REPLY: readonly SupportTicketStatus[] = [
+    SupportTicketStatus.waiting_response,
+    SupportTicketStatus.resolved,
+    SupportTicketStatus.closed,
+];
+
 @CommandHandler(ReplySupportTicketCommand)
 export class ReplySupportTicketHandler implements ICommandHandler<ReplySupportTicketCommand> {
     constructor(
@@ -39,6 +46,8 @@ export class ReplySupportTicketHandler implements ICommandHandler<ReplySupportTi
         if (ticket.participantId !== participant.id) {
             throw new ForbiddenException('You are not authorized to reply to this ticket');
         }
+
+        const shouldReopen = REOPENED_BY_PARTICIPANT_REPLY.includes(ticket.status as SupportTicketStatus);
 
         const message = new SupportTicketMessage(
             uuidv4(),
@@ -71,11 +80,18 @@ export class ReplySupportTicketHandler implements ICommandHandler<ReplySupportTi
                     },
                 });
 
-                // Update ticket status to open if it was waiting
-                if (ticket.status === 'waiting_response' || ticket.status === 'resolved') {
+                // Reopen and clear the resolved/closed fields, as the admin status update does
+                if (shouldReopen) {
                     await repos.tx.supportTicket.update({
                         where: { id: ticket.id },
-                        data: { status: SupportTicketStatus.open },
+                        data: {
+                            status: SupportTicketStatus.open,
+                            resolvedAt: null,
+                            resolvedBy: null,
+                            closedAt: null,
+                            closedBy: null,
+                            closedReason: null,
+                        },
                     });
                 }
             },
@@ -88,7 +104,7 @@ export class ReplySupportTicketHandler implements ICommandHandler<ReplySupportTi
         });
 
         if (ticketOwner?.email) {
-            const resolvedStatus = (ticket.status === 'waiting_response' || ticket.status === 'resolved')
+            const resolvedStatus = shouldReopen
                 ? SupportTicketStatus.open
                 : ticket.status as SupportTicketStatus;
             const activeProgramContact = await resolveActiveProgramContact(this.prisma, ticketOwner.brandId);

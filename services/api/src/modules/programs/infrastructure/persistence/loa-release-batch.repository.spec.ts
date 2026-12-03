@@ -184,9 +184,27 @@ describe('LoaReleaseBatchRepository', () => {
         some: {
           status: 'paid',
           paidAt: { gte: windowFrom, lte: windowTo },
+          pricingTier: { feeType: 'registration_fee' },
         },
       },
     });
+  });
+
+  // One `some` element must carry fee type AND window together, so a program fee paid inside the
+  // window cannot satisfy it, while a registration fee inside it still does regardless of later
+  // payments outside it.
+  it('findEligibleRecipients requires the registration fee to be the invoice paid inside the window', async () => {
+    (prisma.participantApplication.findMany as jest.Mock).mockResolvedValue([]);
+
+    await repo.findEligibleRecipients('prog-1', new Date('2026-06-01'), new Date('2026-06-30'));
+
+    const [{ where }] = (prisma.participantApplication.findMany as jest.Mock).mock.calls[0];
+    expect(where.invoices.some).toEqual(
+      expect.objectContaining({
+        paidAt: expect.any(Object),
+        pricingTier: { feeType: 'registration_fee' },
+      }),
+    );
   });
 
   it('unrelease clears releasedAt', async () => {

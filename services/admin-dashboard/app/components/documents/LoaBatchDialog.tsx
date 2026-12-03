@@ -168,9 +168,9 @@ export function LoaBatchDialog({
             )}
           </div>
 
-          {/* Payment Date From */}
+          {/* Registration Payment Date From */}
           <div className="space-y-1.5">
-            <Label htmlFor="batch-from">Payment Date From</Label>
+            <Label htmlFor="batch-from">Registration Payment Date From</Label>
             <Input
               id="batch-from"
               type="date"
@@ -182,9 +182,9 @@ export function LoaBatchDialog({
             )}
           </div>
 
-          {/* Payment Date To */}
+          {/* Registration Payment Date To */}
           <div className="space-y-1.5">
-            <Label htmlFor="batch-to">Payment Date To</Label>
+            <Label htmlFor="batch-to">Registration Payment Date To</Label>
             <Input
               id="batch-to"
               type="date"
