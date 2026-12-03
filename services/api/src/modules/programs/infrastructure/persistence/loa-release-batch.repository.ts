@@ -52,7 +52,7 @@ export function loaEligibleBaseWhere(programId: string): Prisma.ParticipantAppli
 }
 
 /**
- * "Paid within [windowFrom, windowTo]" = has at least one PAID invoice whose
+ * "Paid within [windowFrom, windowTo]" = has at least one PAID registration-fee invoice whose
  * paidAt falls in that range. paidAt lives on ApplicationInvoice, not on the
  * application, so this is a relation filter rather than a plain column
  * comparison.
@@ -66,10 +66,8 @@ export function loaEligibleBaseWhere(programId: string): Prisma.ParticipantAppli
  * ALL outside the window (all before, or all after) correctly does not
  * match.
  *
- * Verified against production that "any paid invoice" and "registration-fee
- * invoice only" give identical results, so this deliberately does not
- * restrict by fee type - a programme with no registration-fee tier still
- * works.
+ * Only a REGISTRATION-FEE invoice counts: a later program-fee payment must
+ * not put someone into a second batch (second email, second send-log row).
  */
 export function loaPaymentWindowFilter(
   windowFrom: Date,
@@ -80,6 +78,7 @@ export function loaPaymentWindowFilter(
       some: {
         status: PaymentStatus.paid,
         paidAt: { gte: windowFrom, lte: windowTo },
+        pricingTier: { feeType: 'registration_fee' },
       },
     },
   };

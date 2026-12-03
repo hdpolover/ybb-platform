@@ -405,7 +405,7 @@ export function LoaBatchesTab({ programId, canWrite = true, hasActiveTemplate = 
           title="No release batches yet"
           description={
             canWrite
-              ? "Create a batch to define a payment date window and release Invitation Letters for eligible participants."
+              ? "Create a batch to define a registration payment date window and release Invitation Letters for eligible participants."
               : "No release batches have been created for this program."
           }
           action={canWrite ? { label: "Create First Batch", onClick: handleNewBatch } : undefined}
@@ -418,7 +418,7 @@ export function LoaBatchesTab({ programId, canWrite = true, hasActiveTemplate = 
           <TableHeader>
             <TableRow>
               <TableHead>Name</TableHead>
-              <TableHead>Payment Range</TableHead>
+              <TableHead>Registration payment range</TableHead>
               <TableHead>Eligible</TableHead>
               <TableHead>Downloaded</TableHead>
               <TableHead>Email Delivery</TableHead>
