@@ -1,6 +1,8 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import {
+    AMBASSADOR_READ_PERMISSIONS,
     AMBASSADOR_WRITE_PERMISSIONS,
+    resolveAmbassadorReadScope,
     resolveAmbassadorProgramScope,
     assertAmbassadorAccess,
     assertAmbassadorCreateAccess,
@@ -305,5 +307,100 @@ describe('assertAmbassadorAccess with write permissions', () => {
     it('404s, not 403, when write is held only in another brand and nothing in this one', async () => {
         const admin = withGrant([{ programId: 'prog-B1', permissions: ['participants:write'] }]);
         await expect(check(admin, homedIn('prog-A1'))).rejects.toThrow(NotFoundException);
+    });
+});
+
+describe('AMBASSADOR_READ_PERMISSIONS', () => {
+    it('is a superset of the write set: anyone who can write can read', () => {
+        expect(AMBASSADOR_READ_PERMISSIONS).toEqual(expect.arrayContaining([...AMBASSADOR_WRITE_PERMISSIONS]));
+    });
+
+    // Mirrors menuPermissionRules.ambassadors in the admin dashboard, which owns
+    // every screen that calls the read routes.
+    it('equals the dashboard ambassadors menu rule', () => {
+        expect([...AMBASSADOR_READ_PERMISSIONS].sort()).toEqual(['participants:read', 'participants:write', 'program:write']);
+    });
+});
+
+describe('assertAmbassadorAccess with read permissions', () => {
+    const check = (admin: unknown, ambassador: unknown = homedIn('prog-A1')) =>
+        assertAmbassadorAccess(makePrisma(admin, { ambassador }), actor, 'amb-1', AMBASSADOR_READ_PERMISSIONS).then(() => undefined);
+
+    it('refuses a holder of the programme with no read permission with 403', async () => {
+        await expect(check(assignedAdmin(['prog-A1'], ['review:read', 'applications:read']))).rejects.toThrow(ForbiddenException);
+    });
+
+    it.each(['participants:read', 'participants:write', 'program:write'])('passes with %s', async (permission) => {
+        await expect(check(assignedAdmin(['prog-A1'], [permission]))).resolves.toBeUndefined();
+    });
+
+    // Status must not depend on permissions for an out-of-brand id, or the
+    // route becomes a cross-brand existence oracle.
+    it.each([[[]], [['participants:read']], [['participants:write']]])('404s, never 403, for another brand whatever the permissions (%j)', async (permissions) => {
+        await expect(check(assignedAdmin(['prog-A1'], permissions), homedIn('prog-B1'))).rejects.toThrow(NotFoundException);
+    });
+
+    it('counts a read grant on a held programme of the same brand, not of another brand', async () => {
+        const grants = (list: { programId: string; permissions: string[] }[]) => ({ ...assignedAdmin(list.map((g) => g.programId)), adminPrograms: list });
+        await expect(check(grants([{ programId: 'prog-A1', permissions: [] }, { programId: 'prog-A2', permissions: ['participants:read'] }]))).resolves.toBeUndefined();
+        await expect(check(grants([{ programId: 'prog-A1', permissions: [] }, { programId: 'prog-B1', permissions: ['participants:read'] }]))).rejects.toThrow(ForbiddenException);
+    });
+
+    it('passes a platform admin', async () => {
+        await expect(check(platformAdmin)).resolves.toBeUndefined();
+    });
+
+    // The returned ids scope the referral rows (participant names and emails).
+    // Read on A1 opens the ambassador, which is brand-wide, but must not open
+    // the participants of A2, where the caller holds a grant without read.
+    it('returns only the held programmes that carry a read permission', async () => {
+        const admin = {
+            ...assignedAdmin(['prog-A1', 'prog-A2']),
+            adminPrograms: [
+                { programId: 'prog-A1', permissions: ['participants:read'] },
+                { programId: 'prog-A2', permissions: ['review:read'] },
+            ],
+        };
+        const scope = await assertAmbassadorAccess(makePrisma(admin, { ambassador: homedIn('prog-A2') }), actor, 'amb-1', AMBASSADOR_READ_PERMISSIONS);
+        expect(scope).toEqual(['prog-A1']);
+    });
+
+    it('returns every held programme when the role itself carries a read permission, and null for platform', async () => {
+        const prisma = makePrisma(assignedAdmin(['prog-A1', 'prog-A2'], ['participants:read']), { ambassador: homedIn('prog-A1') });
+        await expect(assertAmbassadorAccess(prisma, actor, 'amb-1', AMBASSADOR_READ_PERMISSIONS)).resolves.toEqual(['prog-A1', 'prog-A2']);
+        await expect(assertAmbassadorAccess(makePrisma(platformAdmin, { ambassador: homedIn('prog-A1') }), actor, 'amb-1', AMBASSADOR_READ_PERMISSIONS)).resolves.toBeNull();
+    });
+});
+
+describe('resolveAmbassadorReadScope', () => {
+    const grants = (list: { programId: string; permissions: string[] }[]) => ({ ...assignedAdmin(list.map((g) => g.programId)), adminPrograms: list });
+
+    it('returns null for a platform admin, meaning no restriction', async () => {
+        await expect(resolveAmbassadorReadScope(makePrisma(platformAdmin), actor)).resolves.toBeNull();
+    });
+
+    it('keeps only the held programmes that carry a read permission', async () => {
+        const admin = grants([
+            { programId: 'prog-A1', permissions: ['participants:read'] },
+            { programId: 'prog-B1', permissions: ['review:read'] },
+        ]);
+        await expect(resolveAmbassadorReadScope(makePrisma(admin), actor)).resolves.toEqual(['prog-A1']);
+    });
+
+    it('keeps every held programme when the role itself carries a read permission', async () => {
+        await expect(
+            resolveAmbassadorReadScope(makePrisma(assignedAdmin(['prog-A1', 'prog-B1'], ['participants:write'])), actor),
+        ).resolves.toEqual(['prog-A1', 'prog-B1']);
+    });
+
+    it('403s when no held programme carries a read permission', async () => {
+        await expect(
+            resolveAmbassadorReadScope(makePrisma(assignedAdmin(['prog-A1', 'prog-B1'], ['review:read'])), actor),
+        ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('403s an admin scoped to nothing and an unknown principal', async () => {
+        await expect(resolveAmbassadorReadScope(makePrisma(assignedAdmin([])), actor)).rejects.toThrow(ForbiddenException);
+        await expect(resolveAmbassadorReadScope(makePrisma(null), actor)).rejects.toThrow(ForbiddenException);
     });
 });
