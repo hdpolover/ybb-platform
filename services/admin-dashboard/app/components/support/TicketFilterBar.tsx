@@ -3,6 +3,7 @@
 
 import { ArrowUpDown, Search } from "lucide-react";
 import type { ProgramSupportTicketPriority, ProgramSupportTicketSort } from "@/src/shared/api-client";
+import { cn } from "@/lib/utils";
 import { Button } from "@/src/ui/button";
 import { Input } from "@/src/ui/input";
 import {
@@ -80,7 +81,8 @@ export function TicketFilterBar({
                   type="button"
                   variant="outline"
                   size="icon"
-                  className="h-8 w-8 shrink-0"
+                  // Tinted while the list is not in its default order, so a changed sort is visible at a glance
+                  className={cn("h-8 w-8 shrink-0", sort !== "recent" && "border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100")}
                   aria-label={`Sort: ${SORT_LABELS[sort]}`}
                 >
                   <ArrowUpDown className="h-3.5 w-3.5" />
