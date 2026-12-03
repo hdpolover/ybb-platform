@@ -45,7 +45,7 @@ import {
 } from './dto/ambassador.dto';
 import { PrismaReadService } from '@shared/infrastructure/prisma/prisma-read.service';
 import { CurrentUser, CurrentUserData } from '@shared/decorators/current-user.decorator';
-import { AMBASSADOR_WRITE_PERMISSIONS, assertAmbassadorAccess, assertAmbassadorCreateAccess, resolveAmbassadorProgramScope } from '../application/utils/ambassador-access.util';
+import { AMBASSADOR_WRITE_PERMISSIONS, assertAmbassadorAccess, assertAmbassadorCreateAccess, resolveAmbassadorProgramScope, resolveBrandIdsOfPrograms } from '../application/utils/ambassador-access.util';
 import { buildWibDateRangeFilter, parseWibFilterDate, startOfWibMonth, addWibMonths, endOfWibDay, wibMonthKey } from '@shared/utils/wib-time';
 
 // Maps the recap's `stage` query param to the ambassador_referrals column that
@@ -248,6 +248,11 @@ export class AmbassadorAdminController {
       throw new ForbiddenException('You do not have access to this program.');
     }
 
+    // The same brand rule the list applies: an ambassador homed in any live
+    // programme of this programme's brand belongs on its recap. No resolvable
+    // brand gives [], which matches no home programme (fail closed).
+    const brandIds = await resolveBrandIdsOfPrograms(this.prismaRead, [resolvedProgramId]);
+
     const stage: AmbassadorRecapStage = query.stage ?? 'applied';
     const stageColumn = AMBASSADOR_RECAP_STAGE_COLUMNS[stage];
 
@@ -290,13 +295,17 @@ export class AmbassadorAdminController {
         -- — which is exactly why it would have gone unnoticed until a recap
         -- quietly under-reported a partner.
         --
-        -- So: ambassadors whose home programme is this one (they belong on the
-        -- recap at zero even if idle — an absent row reads as "not checked",
-        -- a 0 reads as "none"), UNION any ambassador with a referral actually
-        -- attributed to this programme.
-        SELECT id, full_name, referral_code
-        FROM ambassadors
-        WHERE program_id = ${resolvedProgramId}::uuid AND deleted_at IS NULL
+        -- So: ambassadors whose home programme is in this programme's BRAND
+        -- (owner decision 2026-12-03: an ambassador belongs to the brand; they
+        -- belong on the recap at zero even if idle — an absent row reads as
+        -- "not checked", a 0 reads as "none"), UNION any ambassador with a
+        -- referral actually attributed to this programme.
+        SELECT a.id, a.full_name, a.referral_code
+        FROM ambassadors a
+        JOIN programs hp ON hp.id = a.program_id
+        WHERE hp.brand_id = ANY(${brandIds}::uuid[])
+          AND hp.deleted_at IS NULL
+          AND a.deleted_at IS NULL
         UNION
         SELECT a.id, a.full_name, a.referral_code
         FROM ambassadors a

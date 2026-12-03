@@ -105,10 +105,12 @@ describe('AmbassadorAdminController', () => {
 
     beforeEach(() => {
       mockPrismaRead.program.findUnique.mockResolvedValue({ id: 'prog-1', brandId: 'brand-1', name: 'P', deletedAt: null });
-      mockPrismaRead.ambassador.findFirst.mockResolvedValue({ programId: 'prog-1' });
+      mockPrismaRead.ambassador.findFirst.mockResolvedValue({ program: { brandId: 'brand-1', deletedAt: null } });
+      mockPrismaRead.program.findMany.mockResolvedValue([{ id: 'prog-1', brandId: 'brand-1' }]);
     });
 
     afterEach(() => {
+      mockPrismaRead.program.findMany.mockResolvedValue([]);
       mockPrismaRead.admin.findUnique.mockResolvedValue({
         accessLevel: 5, canManageAdmins: true, canAssignRoles: true, customPermissions: [],
         role: { name: 'super_admin', permissions: ['platform_access'] }, adminBrands: [], adminPrograms: [],
@@ -346,6 +348,28 @@ describe('AmbassadorAdminController', () => {
       expect(text).toMatch(/r\.program_id\s*=/);
     });
 
+    // Owner decision 2026-12-03: an ambassador belongs to the brand, so the recap
+    // for one edition lists the ambassadors homed in any live edition of it.
+    it('includes ambassadors homed in any live programme of the same brand, as a parameter', async () => {
+      mockPrismaRead.program.findMany.mockResolvedValueOnce([{ brandId: 'brand-1' }]);
+
+      await controller.getRecap(platformActor, { programId });
+
+      const { text, values } = extractSql();
+      expect(text).toMatch(/JOIN\s+programs\s+hp\s+ON\s+hp\.id\s*=\s*a\.program_id/);
+      expect(text).toMatch(/hp\.brand_id\s*=\s*ANY\(/);
+      expect(text).toMatch(/hp\.deleted_at\s+IS\s+NULL/);
+      expect(values).toContainEqual(['brand-1']);
+    });
+
+    it('matches no home programme when the programme brand cannot be resolved', async () => {
+      mockPrismaRead.program.findMany.mockResolvedValueOnce([]);
+
+      await controller.getRecap(platformActor, { programId });
+
+      expect(extractSql().values).toContainEqual([]);
+    });
+
     it('rejects a programme outside the caller scope, and never runs the recap query', async () => {
       mockPrismaRead.admin.findUnique.mockResolvedValueOnce(assignedAdminRecord('some-other-program-id'));
 
@@ -372,7 +396,8 @@ describe('AmbassadorAdminController', () => {
       expect(mockPrismaRead.program.findFirst).toHaveBeenCalledWith({ where: { slug: 'meys-7th' }, select: { id: true } });
       const { values } = extractSql();
       // resolvedProgramId (not the slug) is what reaches the query.
-      expect(values[1]).toBe(programId);
+      expect(values).toContain(programId);
+      expect(values).not.toContain('meys-7th');
     });
 
     it('404s when the slug does not resolve to any programme', async () => {

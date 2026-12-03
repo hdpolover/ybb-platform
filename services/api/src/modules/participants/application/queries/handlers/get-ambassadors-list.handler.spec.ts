@@ -13,6 +13,16 @@ const openEdition = (slug: string, name: string) => ({
     registrationCloseDate: null,
 });
 
+// Brand A has two editions, brand B one. Answers the handler's "brands of these
+// programmes" lookup (where.id.in) the way the real table would.
+const BRAND_OF: Record<string, string> = { 'prog-A1': 'brand-A', 'prog-A2': 'brand-A', 'prog-B1': 'brand-B' };
+const brandLookup = ({ where }: any) =>
+    Promise.resolve(
+        where.id
+            ? where.id.in.filter((id: string) => BRAND_OF[id]).map((id: string) => ({ brandId: BRAND_OF[id] }))
+            : [],
+    );
+
 describe('GetAmbassadorsListHandler', () => {
     let handler: GetAmbassadorsListHandler;
     let prismaService: any;
@@ -40,7 +50,7 @@ describe('GetAmbassadorsListHandler', () => {
         prismaService = module.get<PrismaService>(PrismaService);
         
         jest.clearAllMocks();
-        mockPrismaService.program.findMany.mockResolvedValue([]);
+        mockPrismaService.program.findMany.mockImplementation(brandLookup);
     });
 
     it('should be defined', () => {
@@ -71,9 +81,10 @@ describe('GetAmbassadorsListHandler', () => {
         }));
     });
 
-    it('should filter by programId', async () => {
+    it('should filter by the brand of programId', async () => {
         // Use a UUID-style id so the handler short-circuits the slug lookup branch
         const programUuid = '11111111-1111-1111-1111-111111111111';
+        BRAND_OF[programUuid] = 'brand-A';
         const query = new GetAmbassadorsListQuery(programUuid, undefined, 1);
 
         mockPrismaService.ambassador.count.mockResolvedValue(5);
@@ -83,7 +94,7 @@ describe('GetAmbassadorsListHandler', () => {
 
         expect(mockPrismaService.ambassador.findMany).toHaveBeenCalledWith(expect.objectContaining({
             where: expect.objectContaining({
-                programId: programUuid,
+                program: { brandId: { in: ['brand-A'] }, deletedAt: null },
             })
         }));
     });
@@ -107,42 +118,85 @@ describe('GetAmbassadorsListHandler', () => {
         beforeEach(() => {
             mockPrismaService.ambassador.findMany.mockResolvedValue([]);
             mockPrismaService.ambassador.count.mockResolvedValue(0);
+            // These ids are not UUIDs, so the handler resolves them as slugs: echo them back as ids.
+            mockPrismaService.program.findFirst.mockImplementation(({ where }: any) => Promise.resolve({ id: where.slug }));
         });
 
         // THE hole. An omitted programId used to leave where.programId undefined,
         // which Prisma treats as no condition, so the DEFAULT call listed every
         // ambassador in every brand. A scoped caller must always be narrowed.
-        it('narrows to the caller programmes when no programId is supplied', async () => {
-            await handler.execute(new GetAmbassadorsListQuery(undefined, undefined, 1, 20, undefined, undefined, ['p1', 'p2']));
+        it('narrows to the brands of the caller programmes when no programId is supplied', async () => {
+            await handler.execute(new GetAmbassadorsListQuery(undefined, undefined, 1, 20, undefined, undefined, ['prog-A1', 'prog-A2', 'prog-B1']));
 
             const where = mockPrismaService.ambassador.findMany.mock.calls[0][0].where;
-            expect(where.programId).toEqual({ in: ['p1', 'p2'] });
+            expect(where.program).toEqual({ brandId: { in: ['brand-A', 'brand-B'] }, deletedAt: null });
+            expect(where.programId).toBeUndefined();
+        });
+
+        it('reaches the whole brand through one held edition, and no other brand', async () => {
+            await handler.execute(new GetAmbassadorsListQuery(undefined, undefined, 1, 20, undefined, undefined, ['prog-A1']));
+
+            const where = mockPrismaService.ambassador.findMany.mock.calls[0][0].where;
+            expect(where.program).toEqual({ brandId: { in: ['brand-A'] }, deletedAt: null });
         });
 
         it('narrows to NOTHING, not everything, for an admin scoped to no programmes', async () => {
             await handler.execute(new GetAmbassadorsListQuery(undefined, undefined, 1, 20, undefined, undefined, []));
 
             const where = mockPrismaService.ambassador.findMany.mock.calls[0][0].where;
-            expect(where.programId).toEqual({ in: [] });
+            expect(where.program).toEqual({ brandId: { in: [] }, deletedAt: null });
+            expect(mockPrismaService.program.findMany).not.toHaveBeenCalled();
+        });
+
+        it('narrows to nothing when the held programmes resolve to no brand', async () => {
+            await handler.execute(new GetAmbassadorsListQuery(undefined, undefined, 1, 20, undefined, undefined, ['prog-unknown']));
+
+            const where = mockPrismaService.ambassador.findMany.mock.calls[0][0].where;
+            expect(where.program).toEqual({ brandId: { in: [] }, deletedAt: null });
         });
 
         it('leaves a platform admin unrestricted', async () => {
             await handler.execute(new GetAmbassadorsListQuery(undefined, undefined, 1, 20, undefined, undefined, null));
 
             const where = mockPrismaService.ambassador.findMany.mock.calls[0][0].where;
+            expect(where.program).toBeUndefined();
             expect(where.programId).toBeUndefined();
+        });
+
+        // With a programId the list is the programme's BRAND, held edition or not
+        // among the ambassador's own home programmes.
+        it('with a held programId returns the brand of that programme, not only its own ambassadors', async () => {
+            await handler.execute(new GetAmbassadorsListQuery('prog-A2', undefined, 1, 20, undefined, undefined, ['prog-A1', 'prog-A2']));
+
+            const where = mockPrismaService.ambassador.findMany.mock.calls[0][0].where;
+            expect(where.program).toEqual({ brandId: { in: ['brand-A'] }, deletedAt: null });
+            expect(where.programId).toBeUndefined();
+        });
+
+        it('with a programId of an unresolvable brand returns nothing', async () => {
+            await handler.execute(new GetAmbassadorsListQuery('prog-gone', undefined, 1, 20, undefined, undefined, null));
+
+            const where = mockPrismaService.ambassador.findMany.mock.calls[0][0].where;
+            expect(where.program).toEqual({ brandId: { in: [] }, deletedAt: null });
+        });
+
+        it('does not widen a programId the caller does not hold, even inside a brand they hold another programme of', async () => {
+            await expect(
+                handler.execute(new GetAmbassadorsListQuery('prog-A2', undefined, 1, 20, undefined, undefined, ['prog-A1'])),
+            ).rejects.toThrow();
+            expect(mockPrismaService.ambassador.findMany).not.toHaveBeenCalled();
         });
 
         // The second trap: this route accepts a SLUG. Checking the raw value in
         // the controller would have rejected a legitimate slug, so the check
         // happens here, after resolution.
         it('resolves a SLUG before checking it against the caller scope', async () => {
-            mockPrismaService.program.findFirst.mockResolvedValue({ id: 'prog-real' });
+            mockPrismaService.program.findFirst.mockResolvedValue({ id: 'prog-A1' });
 
-            await handler.execute(new GetAmbassadorsListQuery('my-program-slug', undefined, 1, 20, undefined, undefined, ['prog-real']));
+            await handler.execute(new GetAmbassadorsListQuery('my-program-slug', undefined, 1, 20, undefined, undefined, ['prog-A1']));
 
             const where = mockPrismaService.ambassador.findMany.mock.calls[0][0].where;
-            expect(where.programId).toBe('prog-real');
+            expect(where.program).toEqual({ brandId: { in: ['brand-A'] }, deletedAt: null });
         });
 
         it('refuses an explicit programme outside the caller scope', async () => {

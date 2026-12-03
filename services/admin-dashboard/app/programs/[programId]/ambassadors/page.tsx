@@ -501,6 +501,10 @@ export default function AmbassadorsPage() {
                   <TableCell>
                     <div className="font-medium text-zinc-900">{ambassador.fullName}</div>
                     <div className="text-xs text-zinc-500">{ambassador.user?.email ?? "—"}</div>
+                    {/* Ambassadors are brand-wide: name the edition when it is not the one being viewed. */}
+                    {ambassador.program?.name && ambassador.programId !== resolvedProgramId && (
+                      <div className="text-xs text-zinc-500">Created under {ambassador.program.name}</div>
+                    )}
                   </TableCell>
                   <TableCell>
                     <code className="rounded bg-zinc-100 px-2 py-1 font-mono text-xs">
