@@ -4,6 +4,8 @@ import {
     resolveAmbassadorProgramScope,
     assertAmbassadorAccess,
     assertAmbassadorCreateAccess,
+    resolveBrandIdsOfPrograms,
+    homeProgramInBrands,
 } from './ambassador-access.util';
 
 // One fixture per kind the classifier can return. The 'assigned' persona is the
@@ -30,23 +32,43 @@ const assignedAdmin = (programIds: string[], permissions: string[] = []) => ({
 
 const actor = { userId: 'u', email: 'a@b.c', brandId: 'brand-1', adminId: 'adm-1' } as never;
 
-const makePrisma = (admin: unknown, opts: { brandPrograms?: string[]; ambassador?: unknown; program?: unknown } = {}) =>
+type ProgramRow = { id: string; brandId: string; deletedAt?: Date | null };
+// Brand A has two editions (A1, A2), brand B one. The program mock honours the
+// `id in` / `brandId` / `deletedAt` filters, so a scope bug cannot hide behind a
+// mock that returns the same rows whatever it is asked.
+const PROGRAMS: ProgramRow[] = [
+    { id: 'prog-A1', brandId: 'brand-A' },
+    { id: 'prog-A2', brandId: 'brand-A' },
+    { id: 'prog-B1', brandId: 'brand-B' },
+    { id: 'prog-A-gone', brandId: 'brand-A', deletedAt: new Date('2026-01-01') },
+];
+const homedIn = (programId: string) => {
+    const program = PROGRAMS.find((p) => p.id === programId);
+    return { program: program ? { brandId: program.brandId, deletedAt: program.deletedAt ?? null } : null };
+};
+
+const makePrisma = (admin: unknown, opts: { ambassador?: unknown } = {}) =>
     ({
         admin: { findUnique: jest.fn().mockResolvedValue(admin) },
         program: {
-            findMany: jest.fn().mockResolvedValue((opts.brandPrograms ?? []).map((id) => ({ id }))),
-            findUnique: jest.fn().mockResolvedValue(
-                opts.program === undefined
-                    ? { id: 'prog-1', brandId: 'brand-1', name: 'P', deletedAt: null }
-                    : opts.program,
+            findMany: jest.fn().mockImplementation(({ where }: { where: { id: { in: string[] }; brandId?: string; deletedAt?: null } }) =>
+                Promise.resolve(
+                    PROGRAMS.filter(
+                        (p) =>
+                            where.id.in.includes(p.id) &&
+                            (where.brandId === undefined || p.brandId === where.brandId) &&
+                            (where.deletedAt === undefined || !p.deletedAt),
+                    ).map((p) => ({ id: p.id, brandId: p.brandId })),
+                ),
+            ),
+            findUnique: jest.fn().mockImplementation(({ where }: { where: { id: string } }) =>
+                Promise.resolve({ id: where.id, brandId: 'brand-A', name: 'P', deletedAt: null }),
             ),
         },
         // `in`, not `??`: passing an explicit null must mean "no such
         // ambassador", and `null ?? default` would silently hand back the default.
         ambassador: {
-            findFirst: jest.fn().mockResolvedValue(
-                'ambassador' in opts ? opts.ambassador : { programId: 'prog-1' },
-            ),
+            findFirst: jest.fn().mockResolvedValue('ambassador' in opts ? opts.ambassador : homedIn('prog-A1')),
         },
     }) as never;
 
@@ -57,14 +79,14 @@ describe('resolveAmbassadorProgramScope', () => {
 
     // Brand rows grant nothing (owner policy 2026-11-19): no brand expands to its programmes.
     it('never expands a brand row into the programmes of that brand', async () => {
-        const prisma = makePrisma(brandAdmin(['brand-1', 'brand-2']), { brandPrograms: ['p1', 'p2', 'p3'] });
+        const prisma = makePrisma(brandAdmin(['brand-A', 'brand-B']));
 
         await expect(resolveAmbassadorProgramScope(prisma, actor)).resolves.toEqual([]);
     });
 
     it('keeps an admin with a brand row at exactly their explicit programme grants', async () => {
-        const admin = { ...brandAdmin(['brand-1']), adminPrograms: [{ programId: 'p-extra', permissions: [] }] };
-        const prisma = makePrisma(admin, { brandPrograms: ['p1'] });
+        const admin = { ...brandAdmin(['brand-A']), adminPrograms: [{ programId: 'p-extra', permissions: [] }] };
+        const prisma = makePrisma(admin);
 
         await expect(resolveAmbassadorProgramScope(prisma, actor)).resolves.toEqual(['p-extra']);
     });
@@ -87,39 +109,115 @@ describe('resolveAmbassadorProgramScope', () => {
     });
 });
 
+describe('resolveBrandIdsOfPrograms', () => {
+    it('maps programmes to their distinct brands', async () => {
+        await expect(resolveBrandIdsOfPrograms(makePrisma(null), ['prog-A1', 'prog-A2', 'prog-B1'])).resolves.toEqual(['brand-A', 'brand-B']);
+    });
+
+    it('returns [] for no programmes without querying', async () => {
+        const prisma = makePrisma(null);
+        await expect(resolveBrandIdsOfPrograms(prisma, [])).resolves.toEqual([]);
+        expect((prisma as any).program.findMany).not.toHaveBeenCalled();
+    });
+
+    it('ignores unknown and soft-deleted programmes', async () => {
+        await expect(resolveBrandIdsOfPrograms(makePrisma(null), ['nope', 'prog-A-gone'])).resolves.toEqual([]);
+    });
+});
+
+describe('homeProgramInBrands', () => {
+    it('filters on live programmes of the brands, and an empty brand list stays an empty IN', () => {
+        expect(homeProgramInBrands(['brand-A'])).toEqual({ brandId: { in: ['brand-A'] }, deletedAt: null });
+        expect(homeProgramInBrands([])).toEqual({ brandId: { in: [] }, deletedAt: null });
+    });
+});
+
 describe('assertAmbassadorAccess', () => {
+    const access = (admin: unknown, ambassador?: unknown) =>
+        assertAmbassadorAccess(
+            makePrisma(admin, ambassador === undefined ? {} : { ambassador }),
+            actor,
+            'amb-1',
+        ).then(() => undefined);
+
     it('lets a platform admin act on any ambassador', async () => {
-        await expect(
-            assertAmbassadorAccess(makePrisma(platformAdmin), actor, 'amb-1'),
-        ).resolves.toBeUndefined();
+        await expect(access(platformAdmin, homedIn('prog-B1'))).resolves.toBeUndefined();
     });
 
-    it('lets a program-scoped admin act on an ambassador in their programme', async () => {
-        const prisma = makePrisma(assignedAdmin(['prog-1']), { ambassador: { programId: 'prog-1' } });
-
-        await expect(assertAmbassadorAccess(prisma, actor, 'amb-1')).resolves.toBeUndefined();
+    it('lets a program-scoped admin act on an ambassador homed in their programme', async () => {
+        await expect(access(assignedAdmin(['prog-A1']), homedIn('prog-A1'))).resolves.toBeUndefined();
     });
 
-    it('404s a brand-row admin on an ambassador in a programme of that brand they are not assigned to', async () => {
-        const prisma = makePrisma(brandAdmin(['brand-1']), {
-            brandPrograms: ['prog-1'], ambassador: { programId: 'prog-1' },
-        });
-
-        await expect(assertAmbassadorAccess(prisma, actor, 'amb-1')).rejects.toThrow(NotFoundException);
+    // The owner decision of 2026-12-03: holding A1 reaches the ambassadors of the
+    // whole brand, including one created under another edition (A2).
+    it('lets an admin holding A1 reach an ambassador homed in A2 of the same brand', async () => {
+        await expect(access(assignedAdmin(['prog-A1']), homedIn('prog-A2'))).resolves.toBeUndefined();
     });
 
     // 404 rather than 403 on purpose: a 403 confirms the id exists, which turns
     // these id-keyed routes into a cross-brand existence oracle.
-    it('answers 404, not 403, for an ambassador outside the caller scope', async () => {
-        const prisma = makePrisma(assignedAdmin(['prog-other']), { ambassador: { programId: 'prog-1' } });
-
-        await expect(assertAmbassadorAccess(prisma, actor, 'amb-1')).rejects.toThrow(NotFoundException);
+    it('answers 404, not 403, for an ambassador homed in a brand the caller holds nothing in', async () => {
+        await expect(access(assignedAdmin(['prog-A1']), homedIn('prog-B1'))).rejects.toThrow(NotFoundException);
     });
 
-    it('answers 404 for an ambassador that does not exist', async () => {
-        const prisma = makePrisma(assignedAdmin(['prog-1']), { ambassador: null });
+    it('404s an admin who only holds a programme of another brand', async () => {
+        await expect(access(assignedAdmin(['prog-B1']), homedIn('prog-A1'))).rejects.toThrow(NotFoundException);
+    });
 
-        await expect(assertAmbassadorAccess(prisma, actor, 'amb-1')).rejects.toThrow(NotFoundException);
+    it('404s a brand-row admin: a brand row grants no programme, so no brand', async () => {
+        await expect(access(brandAdmin(['brand-A']), homedIn('prog-A1'))).rejects.toThrow(NotFoundException);
+    });
+
+    it('answers 404 for an ambassador that does not exist (or is soft-deleted)', async () => {
+        await expect(access(assignedAdmin(['prog-A1']), null)).rejects.toThrow(NotFoundException);
+    });
+
+    it('answers 404 when the ambassador programme cannot be resolved', async () => {
+        await expect(access(assignedAdmin(['prog-A1']), { program: null })).rejects.toThrow(NotFoundException);
+    });
+
+    it('answers 404 when the ambassador home programme is soft-deleted', async () => {
+        await expect(access(assignedAdmin(['prog-A1']), homedIn('prog-A-gone'))).rejects.toThrow(NotFoundException);
+    });
+
+    it('answers 404 when the ambassador programme has no brand', async () => {
+        await expect(
+            access(assignedAdmin(['prog-A1']), { program: { brandId: null, deletedAt: null } }),
+        ).rejects.toThrow(NotFoundException);
+    });
+
+    it('reaches nothing with an empty scope', async () => {
+        await expect(access(assignedAdmin([]), homedIn('prog-A1'))).rejects.toThrow(NotFoundException);
+    });
+
+    it('reaches nothing when the caller has no admin record', async () => {
+        await expect(access(null, homedIn('prog-A1'))).rejects.toThrow(NotFoundException);
+    });
+
+    it('returns the held programme ids for a scoped admin and null for platform', async () => {
+        const prisma = makePrisma(assignedAdmin(['prog-A1']), { ambassador: homedIn('prog-A2') });
+        await expect(assertAmbassadorAccess(prisma, actor, 'amb-1')).resolves.toEqual(['prog-A1']);
+        await expect(assertAmbassadorAccess(makePrisma(platformAdmin), actor, 'amb-1')).resolves.toBeNull();
+    });
+
+    // A missing ambassador and one in another brand must cost the same queries,
+    // or the extra lookup is a timing signal for existence.
+    it('runs the same queries for a missing ambassador as for one in another brand', async () => {
+        const run = async (ambassador: unknown) => {
+            const prisma = makePrisma(assignedAdmin(['prog-A1']), { ambassador }) as any;
+            await assertAmbassadorAccess(prisma, actor, 'amb-1').catch(() => undefined);
+            return [
+                prisma.admin.findUnique.mock.calls.length,
+                prisma.program.findMany.mock.calls.length,
+                prisma.ambassador.findFirst.mock.calls.length,
+            ];
+        };
+
+        expect(await run(null)).toEqual(await run(homedIn('prog-B1')));
+    });
+
+    it('does not count a held programme that is soft-deleted', async () => {
+        await expect(access(assignedAdmin(['prog-A-gone']), homedIn('prog-A1'))).rejects.toThrow(NotFoundException);
     });
 });
 
@@ -156,22 +254,56 @@ describe('assertAmbassadorCreateAccess', () => {
 });
 
 describe('assertAmbassadorAccess with write permissions', () => {
-    const check = (admin: unknown, ambassador: unknown = { programId: 'prog-1' }) =>
-        assertAmbassadorAccess(makePrisma(admin, { ambassador }), actor, 'amb-1', AMBASSADOR_WRITE_PERMISSIONS);
+    const check = (admin: unknown, ambassador: unknown = homedIn('prog-A1')) =>
+        assertAmbassadorAccess(makePrisma(admin, { ambassador }), actor, 'amb-1', AMBASSADOR_WRITE_PERMISSIONS).then(() => undefined);
+
+    // The grant sits on the admin's programme row, not on the role.
+    const withGrant = (grants: { programId: string; permissions: string[] }[]) => ({
+        ...assignedAdmin(grants.map((g) => g.programId)),
+        adminPrograms: grants,
+    });
 
     it('passes an in-scope admin holding participants:write', async () => {
-        await expect(check(assignedAdmin(['prog-1'], ['participants:write']))).resolves.toBeUndefined();
+        await expect(check(assignedAdmin(['prog-A1'], ['participants:write']))).resolves.toBeUndefined();
     });
 
     it('refuses an in-scope admin without it with 403', async () => {
-        await expect(check(assignedAdmin(['prog-1'], ['applications:write']))).rejects.toThrow(ForbiddenException);
+        await expect(check(assignedAdmin(['prog-A1'], ['applications:write']))).rejects.toThrow(ForbiddenException);
     });
 
     it('keeps the 404 for an out-of-scope ambassador', async () => {
-        await expect(check(assignedAdmin(['prog-other'], ['participants:write']))).rejects.toThrow(NotFoundException);
+        await expect(check(assignedAdmin(['prog-B1'], ['participants:write']))).rejects.toThrow(NotFoundException);
     });
 
     it('passes a platform admin', async () => {
         await expect(check(platformAdmin)).resolves.toBeUndefined();
+    });
+
+    it('lets write on A1 act on an ambassador homed in A2 of the same brand', async () => {
+        const admin = withGrant([{ programId: 'prog-A1', permissions: ['participants:write'] }]);
+        await expect(check(admin, homedIn('prog-A2'))).resolves.toBeUndefined();
+    });
+
+    it('passes when only ONE of several held programmes in the brand carries the permission', async () => {
+        const admin = withGrant([
+            { programId: 'prog-A1', permissions: ['participants:read'] },
+            { programId: 'prog-A2', permissions: ['participants:write'] },
+        ]);
+        await expect(check(admin, homedIn('prog-A1'))).resolves.toBeUndefined();
+    });
+
+    // Reaches brand A through A1 (read only) while holding write on brand B:
+    // the write grant on another brand must not count.
+    it('refuses with 403 when write is only held on a programme of a different brand', async () => {
+        const admin = withGrant([
+            { programId: 'prog-A1', permissions: ['participants:read'] },
+            { programId: 'prog-B1', permissions: ['participants:write'] },
+        ]);
+        await expect(check(admin, homedIn('prog-A2'))).rejects.toThrow(ForbiddenException);
+    });
+
+    it('404s, not 403, when write is held only in another brand and nothing in this one', async () => {
+        const admin = withGrant([{ programId: 'prog-B1', permissions: ['participants:write'] }]);
+        await expect(check(admin, homedIn('prog-A1'))).rejects.toThrow(NotFoundException);
     });
 });

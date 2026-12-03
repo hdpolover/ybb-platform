@@ -3,6 +3,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../../../../shared/infrastructure/prisma/prisma.service';
 import { GetAmbassadorsListQuery } from '../../commands/ambassador-admin.commands'; // Corrected path
 import { Prisma } from '@prisma/client';
+import { homeProgramInBrands, resolveBrandIdsOfPrograms } from '../../utils/ambassador-access.util';
 import { buildAmbassadorShareLink, resolveBrandShareProgram } from '../../utils/ambassador-share-link.util';
 
 @QueryHandler(GetAmbassadorsListQuery)
@@ -25,25 +26,30 @@ export class GetAmbassadorsListHandler implements IQueryHandler<GetAmbassadorsLi
                 if (!program) return { data: [], meta: { total: 0, page, limit, lastPage: 0 } };
                 resolvedProgramId = program.id;
             }
-            where.programId = resolvedProgramId;
         }
 
         // Scope, applied here rather than in the controller because programId may
         // arrive as a slug and this is where that is resolved.
         //
+        // An ambassador belongs to its home programme's BRAND (owner decision
+        // 2026-12-03), so both branches filter on the brand of the home programme.
+        // With a programId the caller must hold it, and the brand is that
+        // programme's. Without one a scoped admin gets the brands of the programmes
+        // they hold; a platform admin (null) stays unrestricted.
+        //
         // null means no restriction, which only a platform admin gets. Anything
         // else - INCLUDING an empty array - must narrow the query. Leaving the
         // filter off for a scoped admin is how the users list ended up returning
         // every brand when its parameter was simply omitted: Prisma treats an
-        // absent condition as no condition.
-        if (allowedProgramIds !== null) {
-            if (resolvedProgramId) {
-                if (!allowedProgramIds.includes(resolvedProgramId)) {
-                    throw new ForbiddenException('You do not have access to this program.');
-                }
-            } else {
-                where.programId = { in: allowedProgramIds };
+        // absent condition as no condition. No resolvable brand yields `in: []`,
+        // which matches nothing.
+        if (resolvedProgramId) {
+            if (allowedProgramIds !== null && !allowedProgramIds.includes(resolvedProgramId)) {
+                throw new ForbiddenException('You do not have access to this program.');
             }
+            where.program = homeProgramInBrands(await resolveBrandIdsOfPrograms(this.prisma, [resolvedProgramId]));
+        } else if (allowedProgramIds !== null) {
+            where.program = homeProgramInBrands(await resolveBrandIdsOfPrograms(this.prisma, allowedProgramIds));
         }
 
         if (search) {

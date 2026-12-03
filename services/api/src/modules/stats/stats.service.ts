@@ -2,7 +2,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaReadService } from '../../shared/infrastructure/prisma/prisma-read.service';
 import { GetStatsQueryDto, StatSection } from './dto/get-stats.dto';
-import { ApplicationStatus, Brand } from '@prisma/client';
+import { ApplicationStatus, Brand, Prisma } from '@prisma/client';
 import { StatsResponseDto, ParticipantGeographyItemDto } from './dto/stats-response.dto';
 import { ProgramDashboardResponseDto } from './dto/program-dashboard-response.dto';
 import { ProgramAnalyticsResponseDto } from './dto/program-analytics-response.dto';
@@ -306,6 +306,7 @@ export class StatsService {
       where: { id: programId },
       select: {
         id: true,
+        brandId: true,
         status: true,
         isActive: true,
         registrationCloseDate: true,
@@ -316,6 +317,14 @@ export class StatsService {
     if (!program) {
       throw new NotFoundException(`Program with ID "${programId}" not found`);
     }
+
+    // Ambassadors belong to the programme's BRAND (owner decision 2026-12-03):
+    // the counts and the leaderboard cover every ambassador homed in a live
+    // programme of this brand.
+    const brandAmbassadors: Prisma.AmbassadorWhereInput = {
+      deletedAt: null,
+      program: { brandId: program.brandId, deletedAt: null },
+    };
 
     // This fetches every non-deleted application for the program and derives the
     // KPIs, distributions and trends in memory. That looks like something to
@@ -347,12 +356,8 @@ export class StatsService {
           },
         },
       }),
-      this.readPrisma.ambassador.count({
-        where: { programId, deletedAt: null },
-      }),
-      this.readPrisma.ambassador.count({
-        where: { programId, isActive: true, deletedAt: null },
-      }),
+      this.readPrisma.ambassador.count({ where: brandAmbassadors }),
+      this.readPrisma.ambassador.count({ where: { ...brandAmbassadors, isActive: true } }),
       // Counts referrals ATTRIBUTED TO this program (referral.programId), not
       // referrals made by ambassadors whose home programme happens to be
       // this one. An ambassador's brand-wide code can be used by
@@ -368,18 +373,13 @@ export class StatsService {
         },
       }),
       this.readPrisma.ambassador.findMany({
-        where: { programId, deletedAt: null },
+        where: brandAmbassadors,
         select: {
           fullName: true,
           institution: true,
-          successfulReferrals: true,
-          totalReferrals: true,
-          // successfulReferrals/totalReferrals above stay ambassador-level
-          // aggregates across every programme (by design — an ambassador's
-          // brand-wide performance). This _count is scoped to THIS
-          // program's referrals specifically, so it can stand in as a floor
-          // for the leaderboard below without pulling in referrals this
-          // ambassador made for a different programme.
+          // The shown value is _count.referrals, scoped to THIS programme's
+          // referrals, so last year's edition does not carry last year's number
+          // onto this board. The lifetime counters only break ties, via orderBy.
           _count: {
             select: {
               referrals: { where: { programId } },
@@ -419,13 +419,18 @@ export class StatsService {
     const gender = this.buildGenderDistribution(applications);
     const age = this.buildAgeDistribution(applications);
     const nationalities = this.buildTopNationalities(applications);
-    const topAmbassadors = ambassadorRows.map((item) => ({
+    // Ranked by referrals attributed to THIS programme, so an ambassador from an
+    // earlier edition does not top this board on last year's numbers. The sort is
+    // stable, so ties keep the lifetime order the query returned.
+    const topAmbassadors = [...ambassadorRows]
+      .sort((a, b) => b._count.referrals - a._count.referrals)
+      .map((item) => ({
       name: item.fullName,
       country: this.resolveCountryName(
         item.user.participant?.originCountry,
         item.user.participant?.nationality,
       ) ?? item.institution ?? 'Unknown',
-      referrals: item.successfulReferrals > 0 ? item.successfulReferrals : Math.max(item.totalReferrals, item._count.referrals),
+      referrals: item._count.referrals,
     }));
 
     const response: ProgramDashboardResponseDto = {

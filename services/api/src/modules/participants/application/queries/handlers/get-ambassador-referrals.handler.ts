@@ -1,6 +1,7 @@
 import { QueryHandler, IQueryHandler } from '@nestjs/cqrs';
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
 import { NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { GetAmbassadorReferralsQuery } from '../../commands/ambassador-admin.commands';
 
 @QueryHandler(GetAmbassadorReferralsQuery)
@@ -8,7 +9,7 @@ export class GetAmbassadorReferralsHandler implements IQueryHandler<GetAmbassado
     constructor(private readonly prisma: PrismaService) {}
 
     async execute(query: GetAmbassadorReferralsQuery) {
-        const { ambassadorId, page, limit } = query;
+        const { ambassadorId, allowedProgramIds, page, limit } = query;
 
         const ambassador = await this.prisma.ambassador.findUnique({
             where: { id: ambassadorId },
@@ -21,9 +22,16 @@ export class GetAmbassadorReferralsHandler implements IQueryHandler<GetAmbassado
 
         const skip = (page - 1) * limit;
 
+        // Referral rows carry participant names and emails and stay per programme:
+        // a scoped caller sees only referrals attributed to programmes they hold,
+        // even though the ambassador is visible brand-wide. null (platform) is the
+        // only unrestricted value; [] yields `in: []`, which matches nothing.
+        const where: Prisma.AmbassadorReferralWhereInput =
+            allowedProgramIds === null ? { ambassadorId } : { ambassadorId, programId: { in: allowedProgramIds } };
+
         const [referrals, total] = await Promise.all([
             this.prisma.ambassadorReferral.findMany({
-                where: { ambassadorId },
+                where,
                 skip,
                 take: limit,
                 orderBy: { referredAt: 'desc' },
@@ -44,7 +52,7 @@ export class GetAmbassadorReferralsHandler implements IQueryHandler<GetAmbassado
                     },
                 },
             }),
-            this.prisma.ambassadorReferral.count({ where: { ambassadorId } }),
+            this.prisma.ambassadorReferral.count({ where }),
         ]);
 
         return {

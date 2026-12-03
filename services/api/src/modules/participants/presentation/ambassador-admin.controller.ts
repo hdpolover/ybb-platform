@@ -45,7 +45,7 @@ import {
 } from './dto/ambassador.dto';
 import { PrismaReadService } from '@shared/infrastructure/prisma/prisma-read.service';
 import { CurrentUser, CurrentUserData } from '@shared/decorators/current-user.decorator';
-import { AMBASSADOR_WRITE_PERMISSIONS, assertAmbassadorAccess, assertAmbassadorCreateAccess, resolveAmbassadorProgramScope } from '../application/utils/ambassador-access.util';
+import { AMBASSADOR_WRITE_PERMISSIONS, assertAmbassadorAccess, assertAmbassadorCreateAccess, resolveAmbassadorProgramScope, resolveBrandIdsOfPrograms } from '../application/utils/ambassador-access.util';
 import { buildWibDateRangeFilter, parseWibFilterDate, startOfWibMonth, addWibMonths, endOfWibDay, wibMonthKey } from '@shared/utils/wib-time';
 
 // Maps the recap's `stage` query param to the ambassador_referrals column that
@@ -248,6 +248,11 @@ export class AmbassadorAdminController {
       throw new ForbiddenException('You do not have access to this program.');
     }
 
+    // The same brand rule the list applies: an ambassador homed in any live
+    // programme of this programme's brand belongs on its recap. No resolvable
+    // brand gives [], which matches no home programme (fail closed).
+    const brandIds = await resolveBrandIdsOfPrograms(this.prismaRead, [resolvedProgramId]);
+
     const stage: AmbassadorRecapStage = query.stage ?? 'applied';
     const stageColumn = AMBASSADOR_RECAP_STAGE_COLUMNS[stage];
 
@@ -261,6 +266,12 @@ export class AmbassadorAdminController {
 
     const months = this.buildRecapMonths(gte, lte);
     const monthKeys = months.map((month) => month.key);
+
+    // Unknown or soft-deleted programme: nothing to list, and no reason to send an
+    // empty array into ANY(...::uuid[]).
+    if (brandIds.length === 0) {
+      return this.buildRecapResponse(stage, months, []);
+    }
 
     // One grouped query, not a per-ambassador fan-out (this codebase has a
     // documented history of exactly that mistake). $queryRaw is used instead
@@ -290,13 +301,17 @@ export class AmbassadorAdminController {
         -- — which is exactly why it would have gone unnoticed until a recap
         -- quietly under-reported a partner.
         --
-        -- So: ambassadors whose home programme is this one (they belong on the
-        -- recap at zero even if idle — an absent row reads as "not checked",
-        -- a 0 reads as "none"), UNION any ambassador with a referral actually
-        -- attributed to this programme.
-        SELECT id, full_name, referral_code
-        FROM ambassadors
-        WHERE program_id = ${resolvedProgramId}::uuid AND deleted_at IS NULL
+        -- So: ambassadors whose home programme is in this programme's BRAND
+        -- (owner decision 2026-12-03: an ambassador belongs to the brand; they
+        -- belong on the recap at zero even if idle — an absent row reads as
+        -- "not checked", a 0 reads as "none"), UNION any ambassador with a
+        -- referral actually attributed to this programme.
+        SELECT a.id, a.full_name, a.referral_code
+        FROM ambassadors a
+        JOIN programs hp ON hp.id = a.program_id
+        WHERE hp.brand_id = ANY(${brandIds}::uuid[])
+          AND hp.deleted_at IS NULL
+          AND a.deleted_at IS NULL
         UNION
         SELECT a.id, a.full_name, a.referral_code
         FROM ambassadors a
@@ -353,7 +368,7 @@ export class AmbassadorAdminController {
     @CurrentUser() actor: CurrentUserData,
     @Query() query: AmbassadorReferralAnalyticsQueryDto,
   ) {
-    await assertAmbassadorAccess(this.prismaRead, actor, id);
+    const heldProgramIds = await assertAmbassadorAccess(this.prismaRead, actor, id);
 
     // from > to can't be caught by a class-validator decorator on either field
     // alone (each only sees its own value), so it's checked here, the same way
@@ -394,8 +409,10 @@ export class AmbassadorAdminController {
       throw new NotFoundException('Ambassador not found');
     }
 
+    // The ambassador is visible brand-wide, but the per-programme breakdown must
+    // never name a programme the caller does not hold. null = platform.
     const referrals = await this.prisma.ambassadorReferral.findMany({
-      where: { ambassadorId: id },
+      where: heldProgramIds === null ? { ambassadorId: id } : { ambassadorId: id, programId: { in: heldProgramIds } },
       select: {
         status: true,
         totalConversionDays: true,
@@ -776,8 +793,8 @@ export class AmbassadorAdminController {
     @CurrentUser() actor: CurrentUserData,
     @Query('page') page: number = 1,
   ) {
-    await assertAmbassadorAccess(this.prismaRead, actor, id);
-    return this.queryBus.execute(new GetAmbassadorReferralsQuery(id, page));
+    const heldProgramIds = await assertAmbassadorAccess(this.prismaRead, actor, id);
+    return this.queryBus.execute(new GetAmbassadorReferralsQuery(id, heldProgramIds, page));
   }
 
   @Delete(':id')

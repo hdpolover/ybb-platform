@@ -117,6 +117,7 @@ describe('StatsService', () => {
   it('returns dashboard funnel stats for registered users, started forms, and submitted applications', async () => {
     mockPrismaService.program.findUnique.mockResolvedValue({
       id: 'program-1',
+      brandId: 'brand-1',
       status: 'published',
       isActive: true,
       registrationCloseDate: new Date('2026-07-15T07:00:00.000Z'),
@@ -199,8 +200,13 @@ describe('StatsService', () => {
       programStatusDate: '2026-07-15T07:00:00.000Z',
     });
     expect(result.topAmbassadors).toEqual([
-      { name: 'Alya Putri', country: 'Indonesia', referrals: 2 },
+      { name: 'Alya Putri', country: 'Indonesia', referrals: 3 },
     ]);
+    // Counts and leaderboard are by the programme's BRAND, not its home programme.
+    const brandWhere = { deletedAt: null, program: { brandId: 'brand-1', deletedAt: null } };
+    expect(mockPrismaService.ambassador.count).toHaveBeenNthCalledWith(1, { where: brandWhere });
+    expect(mockPrismaService.ambassador.count).toHaveBeenNthCalledWith(2, { where: { ...brandWhere, isActive: true } });
+    expect(mockPrismaService.ambassador.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: brandWhere }));
     expect(result.nationalities).toEqual([
       { country: 'Indonesia', count: 1 },
       { country: 'Japan', count: 1 },
@@ -210,6 +216,30 @@ describe('StatsService', () => {
       { name: 'Male', value: 1 },
       { name: 'Unknown', value: 1 },
     ]);
+  });
+
+  it('ranks the leaderboard by referrals attributed to this programme, not by lifetime numbers', async () => {
+    mockPrismaService.program.findUnique.mockResolvedValue({
+      id: 'program-2', brandId: 'brand-1', status: 'published', isActive: true,
+      registrationCloseDate: null, endDate: null,
+    });
+    mockPrismaService.participantApplication.findMany.mockResolvedValue([]);
+    mockPrismaService.ambassador.count.mockResolvedValue(2);
+    mockPrismaService.ambassadorReferral.count.mockResolvedValue(0);
+    const row = (fullName: string, successful: number, here: number) => ({
+      fullName, institution: 'Uni', successfulReferrals: successful, totalReferrals: successful,
+      _count: { referrals: here }, user: { participant: null },
+    });
+    // Query order is lifetime-desc: last year's ambassador first.
+    mockPrismaService.ambassador.findMany.mockResolvedValue([
+      row('Last Year', 50, 0), row('This Year', 4, 4), row('Also This Year', 3, 4),
+    ]);
+
+    const result = await service.getAdminProgramDashboard('program-2');
+
+    expect(result.topAmbassadors.map((a) => a.name)).toEqual(['This Year', 'Also This Year', 'Last Year']);
+    // The shown number is the one attributed to this programme, not lifetime.
+    expect(result.topAmbassadors.map((a) => a.referrals)).toEqual([4, 4, 0]);
   });
 
   it('groups paid invoices by country and fee-stage tier for the payments tab', async () => {

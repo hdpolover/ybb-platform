@@ -1,25 +1,32 @@
 import { NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
 import { PrismaReadService } from '@shared/infrastructure/prisma/prisma-read.service';
 import { CurrentUserData } from '@shared/decorators/current-user.decorator';
 import { resolveRevenueAccessScope, assertProgramAccess } from '@modules/stats/revenue/utils/revenue-access.util';
-import { assertProgramPermission } from '@shared/guards/admin-permission.guard';
+import { assertBrandPermission, assertProgramPermission } from '@shared/guards/admin-permission.guard';
 
 // Write-level twin of the dashboard's "ambassadors" menu rule
 // (services/admin-dashboard/lib/admin-access.ts programWritePermissions.ambassadors).
 export const AMBASSADOR_WRITE_PERMISSIONS = ['participants:write', 'program:write'];
 
 /**
- * The programmes whose ambassadors this admin may see and act on.
+ * The programmes the admin HOLDS, the starting point of ambassador visibility.
  *
  * Returns null meaning "no restriction", which only a platform-scope admin
  * obtains. An empty array means the admin is scoped to nothing and must be shown
  * nothing - it must never be treated as "no filter", which is the trap that made
  * the users list return every brand when its parameter was simply omitted.
  *
- * Deliberately expressed as a set of PROGRAMME ids rather than a single brand
- * id. Ambassadors hang off programmes, and a non-platform admin owns an explicit
- * programme list - collapsing it to a brand id would silently widen what they
- * can reach (every edition of that brand).
+ * Owner decision of 2026-12-03, for ambassadors ONLY (every other admin
+ * resource stays strictly per programme): an ambassador belongs to its home
+ * programme's BRAND, so an admin who holds a programme may see and act on the
+ * ambassadors of that programme's brand, through that programme. The referral
+ * code already works for every edition of the brand, and a yearly edition is a
+ * separate programme row, so a per-programme rule hid last year's ambassadors
+ * from this year's admins. This list is still what the admin explicitly holds;
+ * resolveBrandIdsOfPrograms turns it into the brands it reaches, and a brand
+ * with no held programme is never reachable.
  */
 export async function resolveAmbassadorProgramScope(
   prismaRead: PrismaReadService,
@@ -36,38 +43,82 @@ export async function resolveAmbassadorProgramScope(
 }
 
 /**
- * Refuse an action on an ambassador outside the caller's programmes.
+ * The brand ids of these programmes. A programme that is missing or soft-deleted
+ * contributes nothing, so an empty input, an unknown id or a lookup that finds
+ * nothing all yield [] - which callers must treat as "no access", never as "no
+ * filter". Shared by the list, the per-ambassador check and the recap so the
+ * brand rule cannot drift between them.
+ */
+export async function resolveBrandIdsOfPrograms(
+  prisma: PrismaService,
+  programIds: readonly string[],
+): Promise<string[]> {
+  if (programIds.length === 0) return [];
+  const programs = await prisma.program.findMany({
+    where: { id: { in: [...programIds] }, deletedAt: null },
+    select: { brandId: true },
+  });
+  return [...new Set(programs.map((program) => program.brandId).filter(Boolean))];
+}
+
+/**
+ * Ambassadors whose home programme is a live programme of one of these brands.
+ * `in: []` matches nothing, which is the fail-closed answer for no brands.
+ */
+export function homeProgramInBrands(brandIds: readonly string[]): Prisma.ProgramWhereInput {
+  return { brandId: { in: [...brandIds] }, deletedAt: null };
+}
+
+/**
+ * Refuse an action on an ambassador whose brand the caller holds no programme in.
  *
- * Resolves the ambassador's programme SERVER-SIDE from its own row. These routes
- * carry only the ambassador id, so there is no tenant id in the request for a
- * guard to check and nothing the caller supplies is trusted.
+ * Resolves the ambassador's brand SERVER-SIDE from its own home programme. These
+ * routes carry only the ambassador id, so there is no tenant id in the request
+ * for a guard to check and nothing the caller supplies is trusted. A missing or
+ * soft-deleted ambassador, or one whose programme or brand cannot be resolved,
+ * is out of scope.
  *
  * Answers 404 rather than 403 for an out-of-scope ambassador. A 403 would
  * confirm the id exists, turning these routes into a cross-brand existence
  * oracle reachable by id enumeration - the same reason assertCanChangeUserStatus
  * scopes its lookup rather than reporting what it found.
+ *
+ * Write permission is checked with assertBrandPermission: the caller must hold
+ * one of `requiredPermissions` through their role, custom permissions or a grant
+ * on a programme they hold IN THIS BRAND. A grant on a programme of another
+ * brand does not count. It fails with the same ForbiddenException that
+ * assertProgramPermission raises.
+ *
+ * Returns the caller's held programme ids (null for platform) so the route can
+ * keep referral rows and the participants in them scoped to those programmes:
+ * the brand-wide visibility covers the ambassador row only.
  */
 export async function assertAmbassadorAccess(
   prismaRead: PrismaReadService,
   actor: CurrentUserData,
   ambassadorId: string,
   requiredPermissions?: readonly string[],
-): Promise<void> {
+): Promise<string[] | null> {
   const allowedProgramIds = await resolveAmbassadorProgramScope(prismaRead, actor);
-  if (allowedProgramIds === null) return;
+  if (allowedProgramIds === null) return null;
+
+  // Resolved BEFORE the ambassador lookup so "does not exist" and "exists in
+  // another brand" run the same queries and cost the same.
+  const heldBrandIds = await resolveBrandIdsOfPrograms(prismaRead, allowedProgramIds);
 
   const ambassador = await prismaRead.ambassador.findFirst({
     where: { id: ambassadorId, deletedAt: null },
-    select: { programId: true },
+    select: { program: { select: { brandId: true, deletedAt: true } } },
   });
-
-  if (!ambassador?.programId || !allowedProgramIds.includes(ambassador.programId)) {
+  const brandId = ambassador?.program && !ambassador.program.deletedAt ? ambassador.program.brandId : null;
+  if (!brandId || !heldBrandIds.includes(brandId)) {
     throw new NotFoundException('Ambassador not found');
   }
   // After the 404, so ids still cannot be probed across brands.
   if (requiredPermissions) {
-    await assertProgramPermission(prismaRead, actor, ambassador.programId, requiredPermissions);
+    await assertBrandPermission(prismaRead, actor, brandId, requiredPermissions);
   }
+  return allowedProgramIds;
 }
 
 /**
