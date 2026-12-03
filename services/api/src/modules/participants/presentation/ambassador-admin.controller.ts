@@ -45,7 +45,8 @@ import {
 } from './dto/ambassador.dto';
 import { PrismaReadService } from '@shared/infrastructure/prisma/prisma-read.service';
 import { CurrentUser, CurrentUserData } from '@shared/decorators/current-user.decorator';
-import { AMBASSADOR_WRITE_PERMISSIONS, assertAmbassadorAccess, assertAmbassadorCreateAccess, resolveAmbassadorProgramScope, resolveBrandIdsOfPrograms } from '../application/utils/ambassador-access.util';
+import { AMBASSADOR_READ_PERMISSIONS, AMBASSADOR_WRITE_PERMISSIONS, assertAmbassadorAccess, assertAmbassadorCreateAccess, resolveAmbassadorProgramScope, resolveAmbassadorReadScope, resolveBrandIdsOfPrograms } from '../application/utils/ambassador-access.util';
+import { assertProgramPermission } from '@shared/guards/admin-permission.guard';
 import { buildWibDateRangeFilter, parseWibFilterDate, startOfWibMonth, addWibMonths, endOfWibDay, wibMonthKey } from '@shared/utils/wib-time';
 
 // Maps the recap's `stage` query param to the ambassador_referrals column that
@@ -135,7 +136,9 @@ export class AmbassadorAdminController {
   ) {
     // The scope is resolved here but APPLIED in the handler: programId may be a
     // slug, and the handler is where that is resolved.
-    const allowedProgramIds = await resolveAmbassadorProgramScope(this.prismaRead, actor);
+    // Held programmes narrowed to those with a read permission; the handler's
+    // includes() check then 403s an explicit programId the caller cannot read.
+    const allowedProgramIds = await resolveAmbassadorReadScope(this.prismaRead, actor);
     return this.queryBus.execute(
       new GetAmbassadorsListQuery(programId, search, Number(page), Number(limit), sortBy, sortOrder, allowedProgramIds),
     );
@@ -247,6 +250,7 @@ export class AmbassadorAdminController {
     if (allowedProgramIds !== null && !allowedProgramIds.includes(resolvedProgramId)) {
       throw new ForbiddenException('You do not have access to this program.');
     }
+    await assertProgramPermission(this.prismaRead, actor, resolvedProgramId, AMBASSADOR_READ_PERMISSIONS);
 
     // The same brand rule the list applies: an ambassador homed in any live
     // programme of this programme's brand belongs on its recap. No resolvable
@@ -368,7 +372,7 @@ export class AmbassadorAdminController {
     @CurrentUser() actor: CurrentUserData,
     @Query() query: AmbassadorReferralAnalyticsQueryDto,
   ) {
-    const heldProgramIds = await assertAmbassadorAccess(this.prismaRead, actor, id);
+    const heldProgramIds = await assertAmbassadorAccess(this.prismaRead, actor, id, AMBASSADOR_READ_PERMISSIONS);
 
     // from > to can't be caught by a class-validator decorator on either field
     // alone (each only sees its own value), so it's checked here, the same way
@@ -793,7 +797,7 @@ export class AmbassadorAdminController {
     @CurrentUser() actor: CurrentUserData,
     @Query('page') page: number = 1,
   ) {
-    const heldProgramIds = await assertAmbassadorAccess(this.prismaRead, actor, id);
+    const heldProgramIds = await assertAmbassadorAccess(this.prismaRead, actor, id, AMBASSADOR_READ_PERMISSIONS);
     return this.queryBus.execute(new GetAmbassadorReferralsQuery(id, heldProgramIds, page));
   }
 

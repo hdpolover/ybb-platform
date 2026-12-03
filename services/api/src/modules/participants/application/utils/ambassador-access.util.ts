@@ -1,14 +1,19 @@
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
 import { PrismaReadService } from '@shared/infrastructure/prisma/prisma-read.service';
 import { CurrentUserData } from '@shared/decorators/current-user.decorator';
 import { resolveRevenueAccessScope, assertProgramAccess } from '@modules/stats/revenue/utils/revenue-access.util';
-import { assertBrandPermission, assertProgramPermission } from '@shared/guards/admin-permission.guard';
+import { assertBrandPermission, assertProgramPermission, programIdsWithPermission } from '@shared/guards/admin-permission.guard';
 
 // Write-level twin of the dashboard's "ambassadors" menu rule
 // (services/admin-dashboard/lib/admin-access.ts programWritePermissions.ambassadors).
 export const AMBASSADOR_WRITE_PERMISSIONS = ['participants:write', 'program:write'];
+
+// Read-level twin, the dashboard's "ambassadors" menu rule verbatim
+// (menuPermissionRules.ambassadors): every screen that calls the admin
+// ambassador read routes is gated by that one rule. A superset of the write set.
+export const AMBASSADOR_READ_PERMISSIONS = ['participants:read', ...AMBASSADOR_WRITE_PERMISSIONS];
 
 /**
  * The programmes the admin HOLDS, the starting point of ambassador visibility.
@@ -40,6 +45,29 @@ export async function resolveAmbassadorProgramScope(
   // closed into this kind with an empty list when the caller has no admin row,
   // so an empty result here is a refusal, not an oversight.
   return scope.allowedProgramIds ?? [];
+}
+
+/**
+ * resolveAmbassadorProgramScope narrowed to the held programmes on which the
+ * caller holds a read permission, for the list route. null stays "no
+ * restriction" (platform). Nothing left is a 403, not an empty list: the caller
+ * may not see ambassadors at all, which is not the same as there being none.
+ * The brand rule downstream is unchanged (the handler turns this list into
+ * brands), so a brand is listed exactly when a held programme in it carries the
+ * permission, which is also what assertBrandPermission counts.
+ */
+export async function resolveAmbassadorReadScope(
+  prismaRead: PrismaReadService,
+  actor: CurrentUserData,
+): Promise<string[] | null> {
+  const held = await resolveAmbassadorProgramScope(prismaRead, actor);
+  if (held === null) return null;
+
+  const readable = await programIdsWithPermission(prismaRead, actor, held, AMBASSADOR_READ_PERMISSIONS);
+  if (readable.length === 0) {
+    throw new ForbiddenException('You do not have permission to view ambassadors.');
+  }
+  return readable;
 }
 
 /**

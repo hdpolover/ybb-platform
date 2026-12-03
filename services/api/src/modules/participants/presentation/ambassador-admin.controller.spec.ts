@@ -1,6 +1,6 @@
 
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { AmbassadorAdminController } from './ambassador-admin.controller';
 import { CommandBus, QueryBus } from '@nestjs/cqrs';
 import { JwtAuthGuard } from '@modules/auth/infrastructure/guards/jwt-auth.guard';
@@ -139,6 +139,119 @@ describe('AmbassadorAdminController', () => {
       await controller.remove('amb-1', { user: { id: 'u' } }, platformActor);
       await controller.activate('amb-1', platformActor);
       expect(mockCommandBus.execute).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  // Reads need participants:read, participants:write or program:write
+  // (AMBASSADOR_READ_PERMISSIONS), the same set the dashboard menu uses. The
+  // refusal comes before any query is dispatched.
+  describe('read permission', () => {
+    const recapProgramId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const scopedActor = { userId: 'u9', email: 's@b.c', brandId: 'b', adminId: 'adm-9' } as never;
+    const holding = (grants: { programId: string; permissions?: string[] }[], rolePermissions: string[] = []) => ({
+      accessLevel: 1,
+      canManageAdmins: false,
+      canAssignRoles: false,
+      customPermissions: [],
+      role: { name: 'Scoped', permissions: rolePermissions },
+      adminBrands: [],
+      adminPrograms: grants.map((g) => ({ programId: g.programId, permissions: g.permissions ?? [] })),
+    });
+
+    beforeEach(() => {
+      // Honours the `id in` filter, so a brand cannot be reached through a programme the caller does not hold.
+      const programs = [
+        { id: recapProgramId, brandId: 'brand-1' },
+        { id: 'prog-1', brandId: 'brand-1' },
+        { id: 'prog-2', brandId: 'brand-2' },
+      ];
+      mockPrismaRead.program.findMany.mockImplementation(({ where }: any) =>
+        Promise.resolve(programs.filter((p) => !where?.id?.in || where.id.in.includes(p.id))),
+      );
+      mockPrismaRead.ambassador.findFirst.mockResolvedValue({ program: { brandId: 'brand-1', deletedAt: null } });
+      mockPrismaRead.$queryRaw.mockResolvedValue([]);
+      mockPrismaService.ambassadorReferral.findMany.mockResolvedValue([]);
+      mockPrismaService.program.findMany.mockResolvedValue([]);
+      mockPrismaService.ambassador.findFirst.mockResolvedValue({
+        id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890',
+        program: { id: 'prog-1', name: 'P', slug: 'p', brandId: 'brand-1', brand: { websiteUrl: 'https://ybb.co' } },
+      });
+      mockQueryBus.execute.mockResolvedValue({ data: [], meta: {} });
+      process.env.AMBASSADOR_SHARE_TOKEN_SECRET = 'test-secret-for-ambassador-detail-spec';
+    });
+
+    afterEach(() => {
+      mockPrismaRead.program.findMany.mockResolvedValue([]);
+      mockPrismaRead.admin.findUnique.mockResolvedValue({
+        accessLevel: 5, canManageAdmins: true, canAssignRoles: true, customPermissions: [],
+        role: { name: 'super_admin', permissions: ['platform_access'] }, adminBrands: [], adminPrograms: [],
+      });
+    });
+
+    it('403s an admin who holds the programme but has no read permission: list, recap, detail, referrals', async () => {
+      mockPrismaRead.admin.findUnique.mockResolvedValue(holding([{ programId: recapProgramId }], ['review:read']));
+
+      await expect(controller.findAll(scopedActor, recapProgramId)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(controller.findAll(scopedActor)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(controller.getRecap(scopedActor, { programId: recapProgramId })).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(controller.findOne('amb-1', scopedActor, {})).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(controller.getReferrals('amb-1', scopedActor, 1)).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(mockQueryBus.execute).not.toHaveBeenCalled();
+      expect(mockPrismaRead.$queryRaw).not.toHaveBeenCalled();
+      expect(mockPrismaService.ambassadorReferral.findMany).not.toHaveBeenCalled();
+    });
+
+    it.each(['participants:read', 'participants:write', 'program:write'])('lets the same admin read all four routes with %s', async (permission) => {
+      mockPrismaRead.admin.findUnique.mockResolvedValue(holding([{ programId: recapProgramId }], [permission]));
+
+      await expect(controller.findAll(scopedActor, recapProgramId)).resolves.toBeDefined();
+      await expect(controller.findAll(scopedActor)).resolves.toBeDefined();
+      await expect(controller.getRecap(scopedActor, { programId: recapProgramId })).resolves.toBeDefined();
+      await expect(controller.findOne('amb-1', scopedActor, {})).resolves.toBeDefined();
+      await expect(controller.getReferrals('amb-1', scopedActor, 1)).resolves.toBeDefined();
+    });
+
+    it('counts a read grant that sits on the programme row, not the role', async () => {
+      mockPrismaRead.admin.findUnique.mockResolvedValue(holding([{ programId: recapProgramId, permissions: ['participants:read'] }]));
+
+      await expect(controller.getRecap(scopedActor, { programId: recapProgramId })).resolves.toBeDefined();
+    });
+
+    // Not-in-brand is a 404 whatever the caller holds: a 403 here would confirm the id exists.
+    it.each([[[]], [['participants:read']], [['participants:write']]])('404s, never 403, for an ambassador of another brand (permissions %j)', async (permissions) => {
+      mockPrismaRead.admin.findUnique.mockResolvedValue(holding([{ programId: 'prog-1' }], permissions));
+      mockPrismaRead.ambassador.findFirst.mockResolvedValue({ program: { brandId: 'brand-2', deletedAt: null } });
+
+      await expect(controller.findOne('amb-1', scopedActor, {})).rejects.toBeInstanceOf(NotFoundException);
+      await expect(controller.getReferrals('amb-1', scopedActor, 1)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('drops a held programme without read from the unfiltered list, and keeps the one with it', async () => {
+      mockPrismaRead.admin.findUnique.mockResolvedValue(
+        holding([{ programId: 'prog-1', permissions: ['participants:read'] }, { programId: 'prog-2', permissions: ['review:read'] }]),
+      );
+
+      await controller.findAll(scopedActor);
+
+      expect(mockQueryBus.execute.mock.calls[0][0].allowedProgramIds).toEqual(['prog-1']);
+    });
+
+    it('403s the unfiltered list when no held programme carries read', async () => {
+      mockPrismaRead.admin.findUnique.mockResolvedValue(
+        holding([{ programId: 'prog-1', permissions: ['review:read'] }, { programId: 'prog-2' }]),
+      );
+
+      await expect(controller.findAll(scopedActor)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(mockQueryBus.execute).not.toHaveBeenCalled();
+    });
+
+    it('leaves a platform admin unrestricted on all four routes', async () => {
+      await controller.findAll(platformActor);
+      expect(mockQueryBus.execute.mock.calls[0][0].allowedProgramIds).toBeNull();
+      await expect(controller.getRecap(platformActor, { programId: recapProgramId })).resolves.toBeDefined();
+      await expect(controller.findOne('amb-1', platformActor, {})).resolves.toBeDefined();
+      await expect(controller.getReferrals('amb-1', platformActor, 1)).resolves.toBeDefined();
     });
   });
 
