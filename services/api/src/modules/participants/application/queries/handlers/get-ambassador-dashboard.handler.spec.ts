@@ -6,6 +6,15 @@ import { GetAmbassadorDashboardQuery } from '../get-ambassador-dashboard.query';
 import { NotFoundException } from '@nestjs/common';
 import { parseAmbassadorShareToken } from '../../utils/ambassador-share-token.util';
 
+const openEdition = (slug: string, name: string) => ({
+    slug,
+    name,
+    startDate: new Date('2027-07-01T00:00:00.000Z'),
+    createdAt: new Date('2026-11-01T00:00:00.000Z'),
+    registrationOpenDate: null,
+    registrationCloseDate: null,
+});
+
 describe('GetAmbassadorDashboardHandler', () => {
     let handler: GetAmbassadorDashboardHandler;
     let prismaService: any;
@@ -14,6 +23,9 @@ describe('GetAmbassadorDashboardHandler', () => {
     const mockPrismaService = {
         ambassador: {
             findUnique: jest.fn(),
+        },
+        program: {
+            findMany: jest.fn(),
         },
     };
 
@@ -40,6 +52,7 @@ describe('GetAmbassadorDashboardHandler', () => {
         prismaService = module.get<PrismaService>(PrismaService);
         
         jest.clearAllMocks();
+        mockPrismaService.program.findMany.mockResolvedValue([]);
     });
 
     it('should be defined', () => {
@@ -132,6 +145,54 @@ describe('GetAmbassadorDashboardHandler', () => {
         expect(shareUrl.origin).toBe('https://istanbulyouthsummit.com');
         expect(shareUrl.pathname).toBe('/programs/iys-2025');
         expect(parseAmbassadorShareToken(shareUrl.searchParams.get('r')!)).toBe(ambassadorId);
+    });
+
+    it('points the link at the brand open edition and names it in shareProgramName', async () => {
+        const ambassadorId = '33333333-3333-4333-8333-333333333333';
+        mockPrismaService.ambassador.findUnique.mockResolvedValue({
+            id: ambassadorId,
+            referralCode: 'REF789',
+            referrals: [],
+            program: {
+                name: 'China Youth Summit 2026',
+                slug: 'china-youth-summit-2026',
+                brandId: 'brand-1',
+                brand: { websiteUrl: 'https://chinayouthsummit.com' },
+            },
+        });
+        mockPrismaService.program.findMany.mockResolvedValue([
+            openEdition('china-youth-summit-2027', 'China Youth Summit 2027'),
+        ]);
+
+        const result = await handler.execute(new GetAmbassadorDashboardQuery('user-3'));
+
+        expect(new URL(result.shareLink ?? '').pathname).toBe('/programs/china-youth-summit-2027');
+        expect(result.shareProgramName).toBe('China Youth Summit 2027');
+        expect(result.programName).toBe('China Youth Summit 2026');
+        expect(mockPrismaService.program.findMany).toHaveBeenCalledWith(
+            expect.objectContaining({ where: expect.objectContaining({ brandId: 'brand-1' }) }),
+        );
+    });
+
+    it('falls back to the home programme when the brand has no open edition', async () => {
+        mockPrismaService.ambassador.findUnique.mockResolvedValue({
+            id: '44444444-4444-4444-8444-444444444444',
+            referralCode: 'REF000',
+            referrals: [],
+            program: {
+                name: 'China Youth Summit 2026',
+                slug: 'china-youth-summit-2026',
+                brandId: 'brand-1',
+                brand: { websiteUrl: 'https://chinayouthsummit.com/' },
+            },
+        });
+
+        const result = await handler.execute(new GetAmbassadorDashboardQuery('user-4'));
+
+        const shareUrl = new URL(result.shareLink ?? '');
+        expect(shareUrl.origin).toBe('https://chinayouthsummit.com');
+        expect(shareUrl.pathname).toBe('/programs/china-youth-summit-2026');
+        expect(result.shareProgramName).toBe('China Youth Summit 2026');
     });
 
     it('should throw NotFoundException if ambassador not found', async () => {

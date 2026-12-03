@@ -3,7 +3,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../../../../shared/infrastructure/prisma/prisma.service';
 import { GetAmbassadorsListQuery } from '../../commands/ambassador-admin.commands'; // Corrected path
 import { Prisma } from '@prisma/client';
-import { createAmbassadorShareToken } from '../../utils/ambassador-share-token.util';
+import { buildAmbassadorShareLink, resolveBrandShareProgram } from '../../utils/ambassador-share-link.util';
 
 @QueryHandler(GetAmbassadorsListQuery)
 export class GetAmbassadorsListHandler implements IQueryHandler<GetAmbassadorsListQuery> {
@@ -78,6 +78,7 @@ export class GetAmbassadorsListHandler implements IQueryHandler<GetAmbassadorsLi
                         select: {
                             name: true,
                             slug: true,
+                            brandId: true,
                             brand: { select: { websiteUrl: true } },
                         },
                     },
@@ -88,18 +89,27 @@ export class GetAmbassadorsListHandler implements IQueryHandler<GetAmbassadorsLi
 
         // The share link is minted here so the ambassadors list can offer a
         // copyable link per row. It mirrors the detail endpoint's format
-        // (ambassador-admin.controller.ts findOne) — token minting is cheap and
-        // the token is opaque, so no extra query is needed.
+        // (ambassador-admin.controller.ts findOne). The link points at the
+        // brand's current edition, resolved once per brand for the whole page
+        // rather than once per row.
+        const brandIds = [...new Set(data.flatMap((a) => (a.program?.brandId ? [a.program.brandId] : [])))];
+        const shareProgramByBrand = new Map(
+            await Promise.all(
+                brandIds.map(async (brandId) => [brandId, await resolveBrandShareProgram(this.prisma, brandId)] as const),
+            ),
+        );
         const items = data.map((ambassador) => {
-            const brandUrl = ambassador.program?.brand?.websiteUrl || 'ybb.co';
-            const cleanBrandUrl = brandUrl.replace(/^https?:\/\//, '').replace(/\/$/, '');
-            const slug = ambassador.program?.slug;
+            const slug = shareProgramByBrand.get(ambassador.program?.brandId)?.slug ?? ambassador.program?.slug;
             // A missing share-token secret must not take the whole list down —
             // the row degrades to no link instead of a 500.
             let shareLink: string | null = null;
             if (slug) {
                 try {
-                    shareLink = `https://${cleanBrandUrl}/programs/${slug}?r=${createAmbassadorShareToken(ambassador.id)}`;
+                    shareLink = buildAmbassadorShareLink({
+                        ambassadorId: ambassador.id,
+                        websiteUrl: ambassador.program?.brand?.websiteUrl,
+                        programSlug: slug,
+                    });
                 } catch {
                     shareLink = null;
                 }

@@ -4,6 +4,15 @@ import { GetAmbassadorsListHandler } from './get-ambassadors-list.handler';
 import { PrismaService } from '../../../../../shared/infrastructure/prisma/prisma.service';
 import { GetAmbassadorsListQuery } from '../../commands/ambassador-admin.commands';
 
+const openEdition = (slug: string, name: string) => ({
+    slug,
+    name,
+    startDate: new Date('2027-07-01T00:00:00.000Z'),
+    createdAt: new Date('2026-11-01T00:00:00.000Z'),
+    registrationOpenDate: null,
+    registrationCloseDate: null,
+});
+
 describe('GetAmbassadorsListHandler', () => {
     let handler: GetAmbassadorsListHandler;
     let prismaService: any;
@@ -15,6 +24,7 @@ describe('GetAmbassadorsListHandler', () => {
         },
         program: {
             findFirst: jest.fn(),
+            findMany: jest.fn(),
         },
     };
 
@@ -30,6 +40,7 @@ describe('GetAmbassadorsListHandler', () => {
         prismaService = module.get<PrismaService>(PrismaService);
         
         jest.clearAllMocks();
+        mockPrismaService.program.findMany.mockResolvedValue([]);
     });
 
     it('should be defined', () => {
@@ -146,6 +157,45 @@ describe('GetAmbassadorsListHandler', () => {
             await expect(
                 handler.execute(new GetAmbassadorsListQuery('someone-elses-slug', undefined, 1, 20, undefined, undefined, ['p1'])),
             ).rejects.toThrow();
+        });
+    });
+
+    describe('shareLink', () => {
+        const row = (id: string, brandId: string, websiteUrl: string) => ({
+            id,
+            referralCode: id,
+            program: { name: 'Home 2026', slug: 'home-2026', brandId, brand: { websiteUrl } },
+        });
+        const previousJwtSecret = process.env.JWT_SECRET;
+
+        beforeAll(() => {
+            process.env.JWT_SECRET = 'test-secret-for-ambassador-share-token';
+        });
+        afterAll(() => {
+            process.env.JWT_SECRET = previousJwtSecret;
+        });
+
+        it('uses the brand open edition and resolves it once per brand, not per row', async () => {
+            mockPrismaService.ambassador.count.mockResolvedValue(3);
+            mockPrismaService.ambassador.findMany.mockResolvedValue([
+                row('11111111-1111-4111-8111-111111111111', 'brand-1', 'https://brand.example/'),
+                row('22222222-2222-4222-8222-222222222222', 'brand-1', 'https://brand.example/'),
+                row('33333333-3333-4333-8333-333333333333', 'brand-2', 'other.example'),
+            ]);
+            mockPrismaService.program.findMany.mockImplementation(({ where }: any) =>
+                Promise.resolve(where.brandId === 'brand-1' ? [openEdition('home-2027', 'Home 2027')] : []),
+            );
+
+            const result = await handler.execute(new GetAmbassadorsListQuery(undefined, undefined, 1));
+
+            const urls = result.data.map((d: any) => new URL(d.shareLink));
+            expect(urls[0].origin).toBe('https://brand.example');
+            expect(urls[0].pathname).toBe('/programs/home-2027');
+            expect(urls[1].pathname).toBe('/programs/home-2027');
+            // brand-2 has no open edition and a scheme-less url: home slug
+            expect(urls[2].origin).toBe('https://other.example');
+            expect(urls[2].pathname).toBe('/programs/home-2026');
+            expect(mockPrismaService.program.findMany).toHaveBeenCalledTimes(2);
         });
     });
 });

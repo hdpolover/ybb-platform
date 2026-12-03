@@ -26,7 +26,7 @@ describe('AmbassadorAdminController', () => {
       update: jest.fn(),
     },
     ambassadorReferral: { findMany: jest.fn() },
-    program: { findUnique: jest.fn() },
+    program: { findUnique: jest.fn(), findMany: jest.fn() },
     user: { findFirst: jest.fn(), create: jest.fn() },
   };
 
@@ -183,6 +183,7 @@ describe('AmbassadorAdminController', () => {
         id: 'prog-1',
         name: 'Test Program',
         slug: 'test-program',
+        brandId: 'brand-1',
         brand: { websiteUrl: 'https://ybb.co' },
       },
     };
@@ -205,6 +206,32 @@ describe('AmbassadorAdminController', () => {
 
     beforeEach(() => {
       mockPrismaService.ambassador.findFirst.mockResolvedValue(baseAmbassador);
+      mockPrismaService.program.findMany.mockResolvedValue([]);
+    });
+
+    it('builds shareLink on the brand open edition when it is newer than the home programme', async () => {
+      mockPrismaService.ambassadorReferral.findMany.mockResolvedValue([]);
+      mockPrismaService.program.findMany.mockResolvedValue([
+        { slug: 'test-program-2027', name: 'Test Program 2027', startDate: new Date('2027-07-01'), createdAt: new Date('2026-11-01'), registrationOpenDate: null, registrationCloseDate: null },
+      ]);
+
+      const result = await controller.findOne('amb-1', platformActor, {});
+
+      expect(new URL(result.shareLink).pathname).toBe('/programs/test-program-2027');
+    });
+
+    it('builds shareLink on the home slug when no edition is open, tolerating a trailing slash on websiteUrl', async () => {
+      mockPrismaService.ambassadorReferral.findMany.mockResolvedValue([]);
+      mockPrismaService.ambassador.findFirst.mockResolvedValue({
+        ...baseAmbassador,
+        program: { ...baseAmbassador.program, brand: { websiteUrl: 'ybb.co/' } },
+      });
+
+      const result = await controller.findOne('amb-1', platformActor, {});
+
+      const url = new URL(result.shareLink);
+      expect(url.origin).toBe('https://ybb.co');
+      expect(url.pathname).toBe('/programs/test-program');
     });
 
     it('returns statusCounts/statusCountsByProgram unchanged and omits reachedCounts when no from/to is supplied', async () => {

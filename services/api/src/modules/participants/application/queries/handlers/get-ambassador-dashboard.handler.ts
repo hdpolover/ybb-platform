@@ -4,7 +4,7 @@ import { GetAmbassadorDashboardQuery } from '../get-ambassador-dashboard.query';
 import { IAmbassadorRepository } from '../../../../../core/interfaces/repositories/ambassador.repository.interface';
 import { AmbassadorDashboardDto } from '../../../presentation/dto/ambassador.dto';
 import { PrismaService } from '../../../../../shared/infrastructure/prisma/prisma.service';
-import { createAmbassadorShareToken } from '../../utils/ambassador-share-token.util';
+import { buildAmbassadorShareLink, resolveBrandShareProgram } from '../../utils/ambassador-share-link.util';
 
 @QueryHandler(GetAmbassadorDashboardQuery)
 export class GetAmbassadorDashboardHandler implements IQueryHandler<GetAmbassadorDashboardQuery> {
@@ -58,13 +58,14 @@ export class GetAmbassadorDashboardHandler implements IQueryHandler<GetAmbassado
             throw new NotFoundException('Ambassador profile not found');
         }
 
-        // Construct Link
-        // Scheme: https://{brandDomain}/programs/{programSlug}?r={shareToken}
-        const brandUrl = ambassador.program.brand.websiteUrl || 'ybb.co';
-        const cleanBrandUrl = brandUrl.replace(/^https?:\/\//, '').replace(/\/$/, '');
-        const slug = ambassador.program.slug; // Assuming slug exists on Program
-        const shareToken = createAmbassadorShareToken(ambassador.id);
-        const shareLink = `https://${cleanBrandUrl}/programs/${slug}?r=${shareToken}`;
+        // The link points at the brand's current registration edition, not the
+        // ambassador's home programme (which may be an archived edition).
+        const shareProgram = await resolveBrandShareProgram(this.prisma, ambassador.program.brandId);
+        const shareLink = buildAmbassadorShareLink({
+            ambassadorId: ambassador.id,
+            websiteUrl: ambassador.program.brand.websiteUrl,
+            programSlug: shareProgram?.slug ?? ambassador.program.slug,
+        });
 
         // Map to DTO
         return {
@@ -75,6 +76,7 @@ export class GetAmbassadorDashboardHandler implements IQueryHandler<GetAmbassado
             successfulReferrals: ambassador.successfulReferrals,
             isActive: ambassador.isActive,
             programName: ambassador.program.name,
+            shareProgramName: shareProgram?.name ?? ambassador.program.name,
             shareLink,
             referrals: ambassador.referrals.map((referral) => ({
                 id: referral.id,
