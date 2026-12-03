@@ -1,6 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsArray, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from 'class-validator';
 
 // Bodies are rich-text HTML. The longest real one in production is about 12,300 characters
 // (2026-12-03), so this refuses nobody and still bounds what the list and email paths process.
@@ -9,18 +9,25 @@ const MESSAGE_TOO_LONG = 'Your message is too long. Please shorten it, or attach
 // Column sizes: subject VARCHAR(255), category and sub_category VARCHAR(100).
 const SUBJECT_MAX_LENGTH = 255;
 const CATEGORY_MAX_LENGTH = 100;
+// The portal allows 6 files per message; real URLs are about 160 characters and file ids are UUIDs.
+const ATTACHMENTS_MAX_COUNT = 10;
+const FILE_URL_MAX_LENGTH = 2048;
+const FILE_NAME_MAX_LENGTH = 255;
 
 export class SupportTicketAttachmentDto {
     @ApiProperty()
     @IsString()
+    @MaxLength(FILE_NAME_MAX_LENGTH)
     fileId: string;
 
     @ApiProperty()
     @IsString()
+    @MaxLength(FILE_NAME_MAX_LENGTH)
     fileName: string;
 
     @ApiProperty()
     @IsString()
+    @MaxLength(FILE_URL_MAX_LENGTH)
     fileUrl: string;
 
     @ApiProperty({ required: false })
@@ -64,6 +71,7 @@ export class CreateSupportTicketDto {
     @ApiProperty({ type: [SupportTicketAttachmentDto], required: false })
     @IsOptional()
     @IsArray()
+    @ArrayMaxSize(ATTACHMENTS_MAX_COUNT)
     @ValidateNested({ each: true })
     @Type(() => SupportTicketAttachmentDto)
     attachments?: SupportTicketAttachmentDto[];
@@ -79,6 +87,7 @@ export class ReplySupportTicketDto {
     @ApiProperty({ type: [SupportTicketAttachmentDto], required: false })
     @IsOptional()
     @IsArray()
+    @ArrayMaxSize(ATTACHMENTS_MAX_COUNT)
     @ValidateNested({ each: true })
     @Type(() => SupportTicketAttachmentDto)
     attachments?: SupportTicketAttachmentDto[];
