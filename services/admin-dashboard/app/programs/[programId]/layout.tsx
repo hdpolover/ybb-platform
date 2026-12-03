@@ -33,12 +33,13 @@ export default function ProgramLayout({
   );
 
   const scopedProgramNavSections = useMemo(() => {
-    if (accessConfig.isSuperAdmin) {
+    // Platform-tier admins pass every program permission check on the API (as in useProgramWriteAccess)
+    if (accessConfig.canAccessPlatform) {
       return programNavSections;
     }
 
     return filterProgramNavSectionsByPermissions(programNavSections, permissionSet);
-  }, [accessConfig.isSuperAdmin, permissionSet]);
+  }, [accessConfig.canAccessPlatform, permissionSet]);
 
   // The route param may be a slug, but the support-ticket API needs the program
   // UUID and returns 500 on a slug. Resolve it from accessiblePrograms, and only

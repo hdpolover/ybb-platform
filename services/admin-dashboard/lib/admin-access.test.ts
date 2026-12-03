@@ -1,6 +1,8 @@
 // services/admin-dashboard/lib/admin-access.test.ts
 import { describe, expect, it } from "vitest";
+import type { AdminProfile } from "@/app/contexts/AuthContext";
 import {
+  buildPermissionSet,
   getRequiredPermissionsForMenuItem,
   hasRequiredPermissions,
   programWritePermissions,
@@ -120,5 +122,45 @@ describe("menu rules against prod roles", () => {
     for (const permission of ["announcements:write", "payments:write"]) {
       expect(hasRequiredPermissions(new Set([permission]), getRequiredPermissionsForMenuItem("reminders"))).toBe(false);
     }
+  });
+});
+
+
+describe("buildPermissionSet scopes program grants like the API", () => {
+  const grant = (programId: string, programSlug: string, permissions: string[]) => ({ programId, programSlug, permissions });
+  // Reviewer role, with participants:read granted on the 2026 edition only.
+  const profile = {
+    permissions: ROLES.reviewer,
+    customPermissions: ["Support:Read"],
+    assignedPrograms: [grant("p-2026", "cys-2026", ["participants:read"]), grant("p-2027", "cys-2027", ["review:write"])],
+    accessiblePrograms: [grant("p-2026", "cys-2026", ["participants:read"]), grant("p-2027", "cys-2027", ["review:write"])],
+  } as unknown as AdminProfile;
+  const seesAmbassadors = (programId?: string) =>
+    hasRequiredPermissions(buildPermissionSet(profile, programId), getRequiredPermissionsForMenuItem("ambassadors"));
+
+  it("counts a grant only on the program it was given for", () => {
+    expect(seesAmbassadors("p-2026")).toBe(true);
+    expect(seesAmbassadors("p-2027")).toBe(false);
+  });
+
+  it("matches the program by route slug as well as by id", () => {
+    expect(seesAmbassadors("cys-2026")).toBe(true);
+    expect(seesAmbassadors("cys-2027")).toBe(false);
+  });
+
+  it("keeps role and custom permissions on every program, lowercased", () => {
+    const set = buildPermissionSet(profile, "p-2027");
+    expect(set.has("review:read")).toBe(true);
+    expect(set.has("support:read")).toBe(true);
+    expect(set.has("review:write")).toBe(true);
+  });
+
+  it("counts every grant when no program is in context, and nothing for a missing profile", () => {
+    expect(seesAmbassadors()).toBe(true);
+    expect(buildPermissionSet(null, "p-2026").size).toBe(0);
+  });
+
+  it("gives an unassigned program only the role and custom permissions", () => {
+    expect(seesAmbassadors("p-other")).toBe(false);
   });
 });
