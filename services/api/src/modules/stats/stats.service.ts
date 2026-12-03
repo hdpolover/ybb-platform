@@ -377,14 +377,9 @@ export class StatsService {
         select: {
           fullName: true,
           institution: true,
-          successfulReferrals: true,
-          totalReferrals: true,
-          // successfulReferrals/totalReferrals above stay ambassador-level
-          // aggregates across every programme (by design — an ambassador's
-          // brand-wide performance). This _count is scoped to THIS
-          // program's referrals specifically, so it can stand in as a floor
-          // for the leaderboard below without pulling in referrals this
-          // ambassador made for a different programme.
+          // The shown value is _count.referrals, scoped to THIS programme's
+          // referrals, so last year's edition does not carry last year's number
+          // onto this board. The lifetime counters only break ties, via orderBy.
           _count: {
             select: {
               referrals: { where: { programId } },
@@ -435,7 +430,7 @@ export class StatsService {
         item.user.participant?.originCountry,
         item.user.participant?.nationality,
       ) ?? item.institution ?? 'Unknown',
-      referrals: item.successfulReferrals > 0 ? item.successfulReferrals : Math.max(item.totalReferrals, item._count.referrals),
+      referrals: item._count.referrals,
     }));
 
     const response: ProgramDashboardResponseDto = {

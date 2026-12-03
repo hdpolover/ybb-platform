@@ -138,7 +138,7 @@ describe('assertAmbassadorAccess', () => {
             makePrisma(admin, ambassador === undefined ? {} : { ambassador }),
             actor,
             'amb-1',
-        );
+        ).then(() => undefined);
 
     it('lets a platform admin act on any ambassador', async () => {
         await expect(access(platformAdmin, homedIn('prog-B1'))).resolves.toBeUndefined();
@@ -194,6 +194,28 @@ describe('assertAmbassadorAccess', () => {
         await expect(access(null, homedIn('prog-A1'))).rejects.toThrow(NotFoundException);
     });
 
+    it('returns the held programme ids for a scoped admin and null for platform', async () => {
+        const prisma = makePrisma(assignedAdmin(['prog-A1']), { ambassador: homedIn('prog-A2') });
+        await expect(assertAmbassadorAccess(prisma, actor, 'amb-1')).resolves.toEqual(['prog-A1']);
+        await expect(assertAmbassadorAccess(makePrisma(platformAdmin), actor, 'amb-1')).resolves.toBeNull();
+    });
+
+    // A missing ambassador and one in another brand must cost the same queries,
+    // or the extra lookup is a timing signal for existence.
+    it('runs the same queries for a missing ambassador as for one in another brand', async () => {
+        const run = async (ambassador: unknown) => {
+            const prisma = makePrisma(assignedAdmin(['prog-A1']), { ambassador }) as any;
+            await assertAmbassadorAccess(prisma, actor, 'amb-1').catch(() => undefined);
+            return [
+                prisma.admin.findUnique.mock.calls.length,
+                prisma.program.findMany.mock.calls.length,
+                prisma.ambassador.findFirst.mock.calls.length,
+            ];
+        };
+
+        expect(await run(null)).toEqual(await run(homedIn('prog-B1')));
+    });
+
     it('does not count a held programme that is soft-deleted', async () => {
         await expect(access(assignedAdmin(['prog-A-gone']), homedIn('prog-A1'))).rejects.toThrow(NotFoundException);
     });
@@ -233,7 +255,7 @@ describe('assertAmbassadorCreateAccess', () => {
 
 describe('assertAmbassadorAccess with write permissions', () => {
     const check = (admin: unknown, ambassador: unknown = homedIn('prog-A1')) =>
-        assertAmbassadorAccess(makePrisma(admin, { ambassador }), actor, 'amb-1', AMBASSADOR_WRITE_PERMISSIONS);
+        assertAmbassadorAccess(makePrisma(admin, { ambassador }), actor, 'amb-1', AMBASSADOR_WRITE_PERMISSIONS).then(() => undefined);
 
     // The grant sits on the admin's programme row, not on the role.
     const withGrant = (grants: { programId: string; permissions: string[] }[]) => ({

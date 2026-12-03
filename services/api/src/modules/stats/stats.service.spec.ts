@@ -200,7 +200,7 @@ describe('StatsService', () => {
       programStatusDate: '2026-07-15T07:00:00.000Z',
     });
     expect(result.topAmbassadors).toEqual([
-      { name: 'Alya Putri', country: 'Indonesia', referrals: 2 },
+      { name: 'Alya Putri', country: 'Indonesia', referrals: 3 },
     ]);
     // Counts and leaderboard are by the programme's BRAND, not its home programme.
     const brandWhere = { deletedAt: null, program: { brandId: 'brand-1', deletedAt: null } };
@@ -238,6 +238,8 @@ describe('StatsService', () => {
     const result = await service.getAdminProgramDashboard('program-2');
 
     expect(result.topAmbassadors.map((a) => a.name)).toEqual(['This Year', 'Also This Year', 'Last Year']);
+    // The shown number is the one attributed to this programme, not lifetime.
+    expect(result.topAmbassadors.map((a) => a.referrals)).toEqual([4, 4, 0]);
   });
 
   it('groups paid invoices by country and fee-stage tier for the payments tab', async () => {

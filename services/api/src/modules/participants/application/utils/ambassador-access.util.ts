@@ -88,33 +88,37 @@ export function homeProgramInBrands(brandIds: readonly string[]): Prisma.Program
  * on a programme they hold IN THIS BRAND. A grant on a programme of another
  * brand does not count. It fails with the same ForbiddenException that
  * assertProgramPermission raises.
+ *
+ * Returns the caller's held programme ids (null for platform) so the route can
+ * keep referral rows and the participants in them scoped to those programmes:
+ * the brand-wide visibility covers the ambassador row only.
  */
 export async function assertAmbassadorAccess(
   prismaRead: PrismaReadService,
   actor: CurrentUserData,
   ambassadorId: string,
   requiredPermissions?: readonly string[],
-): Promise<void> {
+): Promise<string[] | null> {
   const allowedProgramIds = await resolveAmbassadorProgramScope(prismaRead, actor);
-  if (allowedProgramIds === null) return;
+  if (allowedProgramIds === null) return null;
+
+  // Resolved BEFORE the ambassador lookup so "does not exist" and "exists in
+  // another brand" run the same queries and cost the same.
+  const heldBrandIds = await resolveBrandIdsOfPrograms(prismaRead, allowedProgramIds);
 
   const ambassador = await prismaRead.ambassador.findFirst({
     where: { id: ambassadorId, deletedAt: null },
     select: { program: { select: { brandId: true, deletedAt: true } } },
   });
   const brandId = ambassador?.program && !ambassador.program.deletedAt ? ambassador.program.brandId : null;
-  if (!brandId) {
-    throw new NotFoundException('Ambassador not found');
-  }
-
-  const heldBrandIds = await resolveBrandIdsOfPrograms(prismaRead, allowedProgramIds);
-  if (!heldBrandIds.includes(brandId)) {
+  if (!brandId || !heldBrandIds.includes(brandId)) {
     throw new NotFoundException('Ambassador not found');
   }
   // After the 404, so ids still cannot be probed across brands.
   if (requiredPermissions) {
     await assertBrandPermission(prismaRead, actor, brandId, requiredPermissions);
   }
+  return allowedProgramIds;
 }
 
 /**

@@ -267,6 +267,12 @@ export class AmbassadorAdminController {
     const months = this.buildRecapMonths(gte, lte);
     const monthKeys = months.map((month) => month.key);
 
+    // Unknown or soft-deleted programme: nothing to list, and no reason to send an
+    // empty array into ANY(...::uuid[]).
+    if (brandIds.length === 0) {
+      return this.buildRecapResponse(stage, months, []);
+    }
+
     // One grouped query, not a per-ambassador fan-out (this codebase has a
     // documented history of exactly that mistake). $queryRaw is used instead
     // of the Prisma query builder because the builder has no groupBy-by-
@@ -362,7 +368,7 @@ export class AmbassadorAdminController {
     @CurrentUser() actor: CurrentUserData,
     @Query() query: AmbassadorReferralAnalyticsQueryDto,
   ) {
-    await assertAmbassadorAccess(this.prismaRead, actor, id);
+    const heldProgramIds = await assertAmbassadorAccess(this.prismaRead, actor, id);
 
     // from > to can't be caught by a class-validator decorator on either field
     // alone (each only sees its own value), so it's checked here, the same way
@@ -403,8 +409,10 @@ export class AmbassadorAdminController {
       throw new NotFoundException('Ambassador not found');
     }
 
+    // The ambassador is visible brand-wide, but the per-programme breakdown must
+    // never name a programme the caller does not hold. null = platform.
     const referrals = await this.prisma.ambassadorReferral.findMany({
-      where: { ambassadorId: id },
+      where: heldProgramIds === null ? { ambassadorId: id } : { ambassadorId: id, programId: { in: heldProgramIds } },
       select: {
         status: true,
         totalConversionDays: true,
@@ -785,8 +793,8 @@ export class AmbassadorAdminController {
     @CurrentUser() actor: CurrentUserData,
     @Query('page') page: number = 1,
   ) {
-    await assertAmbassadorAccess(this.prismaRead, actor, id);
-    return this.queryBus.execute(new GetAmbassadorReferralsQuery(id, page));
+    const heldProgramIds = await assertAmbassadorAccess(this.prismaRead, actor, id);
+    return this.queryBus.execute(new GetAmbassadorReferralsQuery(id, heldProgramIds, page));
   }
 
   @Delete(':id')

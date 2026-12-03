@@ -255,6 +255,56 @@ describe('AmbassadorAdminController', () => {
       expect(result.analytics).not.toHaveProperty('reachedCountsByProgram');
     });
 
+    // The ambassador is visible brand-wide but referral data stays per programme:
+    // homed in A2, with referrals in A1 and A2, seen by an admin who holds only A1.
+    describe('referral data scope', () => {
+      const scopedActor = { userId: 'u3', email: 'a1@b.c', brandId: 'b', adminId: 'adm-3' } as never;
+      const heldA1Only = {
+        accessLevel: 1, canManageAdmins: false, canAssignRoles: false, customPermissions: [],
+        role: { name: 'admin', permissions: [] }, adminBrands: [], adminPrograms: [{ programId: 'prog-A1', permissions: [] }],
+      };
+      const refIn = (programId: string) => ({ ...multiStageReferral, programId, program: { name: `Program ${programId}` } });
+      const allReferrals = [refIn('prog-A1'), refIn('prog-A2')];
+
+      beforeEach(() => {
+        // Honours the programId filter, so a missing restriction cannot pass.
+        mockPrismaService.ambassadorReferral.findMany.mockImplementation(({ where }: any) =>
+          Promise.resolve(allReferrals.filter((r) => !where.programId || where.programId.in.includes(r.programId))),
+        );
+      });
+
+      const asScoped = (held: unknown) => {
+        mockPrismaRead.admin.findUnique.mockResolvedValueOnce(held);
+        mockPrismaRead.program.findMany.mockResolvedValueOnce([{ brandId: 'brand-1' }]);
+        mockPrismaRead.ambassador.findFirst.mockResolvedValueOnce({ program: { brandId: 'brand-1', deletedAt: null } });
+      };
+
+      it('lists only the held programmes in the per-programme breakdown', async () => {
+        asScoped(heldA1Only);
+
+        const result = await controller.findOne('amb-1', scopedActor, { from: '2026-07-01', to: '2026-07-30' });
+
+        expect(result.analytics.statusCountsByProgram.map((b) => b.programId)).toEqual(['prog-A1']);
+        expect(result.analytics.reachedCountsByProgram?.map((b) => b.programId)).toEqual(['prog-A1']);
+        expect(result.analytics.statusCounts.accepted).toBe(1);
+      });
+
+      it('gives a platform admin every programme', async () => {
+        const result = await controller.findOne('amb-1', platformActor, {});
+
+        expect(result.analytics.statusCountsByProgram.map((b) => b.programId)).toEqual(['prog-A1', 'prog-A2']);
+      });
+
+      it('returns an empty breakdown, not an error, when the admin holds a programme of the brand but has no referrals there', async () => {
+        asScoped({ ...heldA1Only, adminPrograms: [{ programId: 'prog-A3', permissions: [] }] });
+
+        const result = await controller.findOne('amb-1', scopedActor, {});
+
+        expect(result.analytics.statusCountsByProgram).toEqual([]);
+        expect(result.analytics.statusCounts.accepted).toBe(0);
+      });
+    });
+
     it('counts a referral in every stage bucket it reached within the window, and inclusively through 23:59:59.999 WIB on `to`', async () => {
       mockPrismaService.ambassadorReferral.findMany.mockResolvedValue([multiStageReferral]);
 
@@ -297,6 +347,31 @@ describe('AmbassadorAdminController', () => {
     });
   });
 
+  describe('getReferrals', () => {
+    const scopedActor = { userId: 'u3', email: 'a1@b.c', brandId: 'b', adminId: 'adm-3' } as never;
+
+    it('hands the held programme ids to the query for a scoped admin', async () => {
+      mockPrismaRead.admin.findUnique.mockResolvedValueOnce({
+        accessLevel: 1, canManageAdmins: false, canAssignRoles: false, customPermissions: [],
+        role: { name: 'admin', permissions: [] }, adminBrands: [], adminPrograms: [{ programId: 'prog-A1', permissions: [] }],
+      });
+      mockPrismaRead.program.findMany.mockResolvedValueOnce([{ brandId: 'brand-1' }]);
+      mockPrismaRead.ambassador.findFirst.mockResolvedValueOnce({ program: { brandId: 'brand-1', deletedAt: null } });
+
+      await controller.getReferrals('amb-1', scopedActor, 1);
+
+      const query = mockQueryBus.execute.mock.calls[mockQueryBus.execute.mock.calls.length - 1][0];
+      expect(query.allowedProgramIds).toEqual(['prog-A1']);
+    });
+
+    it('passes null (unrestricted) for a platform admin', async () => {
+      await controller.getReferrals('amb-1', platformActor, 1);
+
+      const query = mockQueryBus.execute.mock.calls[mockQueryBus.execute.mock.calls.length - 1][0];
+      expect(query.allowedProgramIds).toBeNull();
+    });
+  });
+
   describe('getRecap', () => {
     // A valid-uuid-shaped id so the isUuid regex short-circuits straight to
     // resolvedProgramId, skipping the slug lookup path (exercised by its own
@@ -325,6 +400,12 @@ describe('AmbassadorAdminController', () => {
 
     beforeEach(() => {
       mockPrismaRead.$queryRaw.mockResolvedValue([]);
+      // The programme's brand; an unresolvable brand short-circuits the recap.
+      mockPrismaRead.program.findMany.mockResolvedValue([{ brandId: 'brand-1' }]);
+    });
+
+    afterEach(() => {
+      mockPrismaRead.program.findMany.mockResolvedValue([]);
     });
 
     // An ambassador's Ambassador.programId is only their HOME programme. The
@@ -362,12 +443,15 @@ describe('AmbassadorAdminController', () => {
       expect(values).toContainEqual(['brand-1']);
     });
 
-    it('matches no home programme when the programme brand cannot be resolved', async () => {
+    it('returns the empty recap without running the SQL when the programme brand cannot be resolved', async () => {
       mockPrismaRead.program.findMany.mockResolvedValueOnce([]);
 
-      await controller.getRecap(platformActor, { programId });
+      const result = await controller.getRecap(platformActor, { programId });
 
-      expect(extractSql().values).toContainEqual([]);
+      expect(mockPrismaRead.$queryRaw).not.toHaveBeenCalled();
+      expect(result.stage).toBe('applied');
+      expect(result.rows).toEqual([]);
+      expect(result.totals.total).toBe(0);
     });
 
     it('rejects a programme outside the caller scope, and never runs the recap query', async () => {
