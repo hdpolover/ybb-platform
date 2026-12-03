@@ -196,29 +196,33 @@ export function getRequiredPermissionsForMenuItem(itemId: string): string[] {
   return menuPermissionRules[itemId] ?? [];
 }
 
+/**
+ * The permissions the admin holds, for the menu and control gates.
+ *
+ * With a programId (UUID or the route's slug) this is what the API's
+ * assertProgramPermission counts for that program: role and custom permissions,
+ * plus the grants on THAT program only. A grant on another edition does not
+ * count, or the dashboard would offer a screen the API answers with 403.
+ * Without one (platform-level pages) every grant counts.
+ */
 export function buildPermissionSet(profile: AdminProfile | null, programId?: string): Set<string> {
   if (!profile) {
     return new Set<string>();
   }
 
-  const assignedProgramPermissions = programId
-    ? [
-        ...profile.assignedPrograms
-          .filter((program) => program.programId === programId)
-          .flatMap((program) => program.permissions),
-        ...profile.accessiblePrograms
-          .filter((program) => program.programId === programId)
-          .flatMap((program) => program.permissions),
-      ]
-    : [];
+  const isRequestedProgram = (program: { programId: string; programSlug?: string | null }) =>
+    program.programId === programId || program.programSlug === programId;
+
+  const programGrants = programId
+    ? [...profile.assignedPrograms, ...profile.accessiblePrograms].filter(isRequestedProgram)
+    : profile.assignedPrograms;
 
   return new Set(
     [
       ...profile.permissions,
       ...profile.customPermissions,
       // Brand rows grant nothing (owner policy 2026-11-19); the API ignores them too.
-      ...profile.assignedPrograms.flatMap((program) => program.permissions),
-      ...assignedProgramPermissions,
+      ...programGrants.flatMap((program) => program.permissions),
     ].map((permission) => permission.toLowerCase()),
   );
 }
