@@ -97,7 +97,12 @@ export default function SupportTicketsPage() {
     notifyChanged();
   }, [detail, list, notifyChanged]);
 
-  const runQuickEdit = async (edit: QuickEdit, revert: QuickEdit, successMessage: string) => {
+  const runQuickEdit = async (
+    edit: QuickEdit,
+    revert: QuickEdit,
+    successMessage: string,
+    reloadList = false,
+  ) => {
     const ticket = detail.ticket;
     if (!ticket) return;
     detail.setTicket((prev) => (prev ? { ...prev, ...edit.detail } : prev));
@@ -106,6 +111,8 @@ export default function SupportTicketsPage() {
       await updateProgramSupportTicket(programId, ticket.id, edit.request);
       toast.success(successMessage);
       notifyChanged();
+      // The server sorts pinned first, so the row has to move.
+      if (reloadList) await list.reload();
     } catch (err) {
       detail.setTicket((prev) => (prev ? { ...prev, ...revert.detail } : prev));
       list.patchTicket(ticket.id, revert.row);
@@ -147,6 +154,7 @@ export default function SupportTicketsPage() {
       { request: { pinned }, detail: { isPinned: pinned }, row: { isPinned: pinned } },
       { request: {}, detail: { isPinned: !pinned }, row: { isPinned: !pinned } },
       pinned ? "Pinned for the team" : "Unpinned",
+      true,
     );
   };
 
@@ -250,10 +258,10 @@ export default function SupportTicketsPage() {
       </div>
 
       <div className="flex min-h-0 flex-1 gap-4">
-        {/* List pane: below lg it is replaced by the detail pane once a ticket is selected. */}
+        {/* List pane: below xl it is replaced by the detail pane once a ticket is selected. */}
         <aside
           className={cn(
-            "min-h-0 w-full flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white lg:flex lg:w-[380px] lg:shrink-0",
+            "min-h-0 w-full flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white xl:flex xl:w-[380px] xl:shrink-0",
             selectedId ? "hidden" : "flex",
           )}
         >
@@ -266,7 +274,7 @@ export default function SupportTicketsPage() {
               sort={filters.sort}
               assignees={assignees}
               onChange={updateFilters}
-              showClear={showClear}
+              showClear={showClear && list.tickets.length > 0}
               onClear={() => clearFilters()}
             />
             <TicketStatusTabs
@@ -295,7 +303,8 @@ export default function SupportTicketsPage() {
 
         <section
           className={cn(
-            "min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white lg:flex",
+            // overflow-y-auto is the fallback: when header + thread minimum + composer do not fit, the pane scrolls.
+            "relative min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-xl border border-zinc-200 bg-white xl:flex",
             selectedId ? "flex" : "hidden",
           )}
         >

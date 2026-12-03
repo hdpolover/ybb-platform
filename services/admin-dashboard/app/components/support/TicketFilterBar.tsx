@@ -1,11 +1,19 @@
 // app/components/support/TicketFilterBar.tsx
 "use client";
 
-import { Search } from "lucide-react";
+import { ArrowUpDown, Search } from "lucide-react";
 import type { ProgramSupportTicketPriority, ProgramSupportTicketSort } from "@/src/shared/api-client";
 import { Button } from "@/src/ui/button";
 import { Input } from "@/src/ui/input";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/src/ui/dropdown-menu";
 import { Select } from "@/src/ui/select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/src/ui/tooltip";
 import type { AssigneeOption } from "./TicketProperties";
 import { PRIORITY_CONFIG, PRIORITY_OPTIONS } from "./types";
 
@@ -28,6 +36,11 @@ interface TicketFilterBarProps {
 }
 
 const SELECT_CLASS = "h-8 pl-2 pr-7 text-xs";
+
+const SORT_LABELS: Record<ProgramSupportTicketSort, string> = {
+  recent: "Latest activity",
+  waiting: "Longest waiting",
+};
 
 export function TicketFilterBar({
   searchInput,
@@ -59,8 +72,35 @@ export function TicketFilterBar({
             Clear
           </Button>
         ) : null}
+        <DropdownMenu>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="h-8 w-8 shrink-0"
+                  aria-label={`Sort: ${SORT_LABELS[sort]}`}
+                >
+                  <ArrowUpDown className="h-3.5 w-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+            </TooltipTrigger>
+            <TooltipContent>{`Sort: ${SORT_LABELS[sort]}`}</TooltipContent>
+          </Tooltip>
+          <DropdownMenuContent align="end">
+            <DropdownMenuRadioGroup
+              value={sort}
+              onValueChange={(value) => onChange({ sort: value as ProgramSupportTicketSort })}
+            >
+              <DropdownMenuRadioItem value="recent">{SORT_LABELS.recent}</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="waiting">{SORT_LABELS.waiting}</DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
-      <div className="flex items-center gap-1.5">
+      <div className="grid grid-cols-2 gap-2">
         <Select
           aria-label="Priority"
           className={SELECT_CLASS}
@@ -88,15 +128,6 @@ export function TicketFilterBar({
               {a.name}
             </option>
           ))}
-        </Select>
-        <Select
-          aria-label="Sort"
-          className={SELECT_CLASS}
-          value={sort}
-          onChange={(e) => onChange({ sort: e.target.value as ProgramSupportTicketSort })}
-        >
-          <option value="recent">Latest activity</option>
-          <option value="waiting">Longest waiting</option>
         </Select>
       </div>
     </div>

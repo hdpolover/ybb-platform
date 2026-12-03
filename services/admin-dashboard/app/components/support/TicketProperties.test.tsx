@@ -48,6 +48,7 @@ describe("TicketProperties status control", () => {
     fireEvent.change(screen.getByLabelText("Status"), { target: { value: "resolved" } });
     expect(props.onStatusSave).not.toHaveBeenCalled();
     expect(screen.getByLabelText(/Resolution note/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Resolution note/).tagName).toBe("INPUT");
 
     fireEvent.change(screen.getByLabelText(/Resolution note/), { target: { value: " fixed " } });
     fireEvent.click(screen.getByRole("button", { name: "Update status" }));
@@ -63,6 +64,13 @@ describe("TicketProperties status control", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.getByLabelText("Status")).toHaveValue("open");
     expect(props.onStatusSave).not.toHaveBeenCalled();
+  });
+
+  it("shows only the buttons (no note field) for statuses without a note", () => {
+    setup();
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "in_progress" } });
+    expect(screen.getByRole("button", { name: "Update status" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   });
 
   it("saves priority and assignee immediately", () => {

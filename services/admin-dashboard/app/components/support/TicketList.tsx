@@ -72,5 +72,5 @@ export function TicketList({
     ));
   }
 
-  return <div className="min-h-0 flex-1 overflow-y-auto border-t border-zinc-200">{content}</div>;
+  return <div className="relative min-h-0 flex-1 overflow-y-auto border-t border-zinc-200">{content}</div>;
 }

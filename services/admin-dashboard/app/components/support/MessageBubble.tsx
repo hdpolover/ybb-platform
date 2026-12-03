@@ -64,7 +64,7 @@ export function MessageBubble({ message, isMainThread = false }: MessageBubblePr
           </span>
         </div>
         <div
-          className="prose prose-xs max-w-none text-amber-900"
+          className="prose prose-sm prose-p:my-1 prose-ul:my-1 prose-ol:my-1 max-w-none text-amber-900"
           dangerouslySetInnerHTML={{ __html: sanitized }}
         />
         {message.attachments.length > 0 ? (
@@ -97,7 +97,7 @@ export function MessageBubble({ message, isMainThread = false }: MessageBubblePr
           </div>
           <div className="rounded-2xl rounded-tr-sm bg-blue-600 px-3.5 py-2.5 text-xs text-white">
             <div
-              className="prose prose-xs prose-invert max-w-none"
+              className="prose prose-sm prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-invert max-w-none"
               dangerouslySetInnerHTML={{ __html: sanitized }}
             />
           </div>
@@ -131,7 +131,7 @@ export function MessageBubble({ message, isMainThread = false }: MessageBubblePr
         </div>
         <div className="rounded-2xl rounded-tl-sm bg-zinc-100 px-3.5 py-2.5 text-xs text-zinc-800">
           <div
-            className="prose prose-xs max-w-none"
+            className="prose prose-sm prose-p:my-1 prose-ul:my-1 prose-ol:my-1 max-w-none"
             dangerouslySetInnerHTML={{ __html: sanitized }}
           />
         </div>

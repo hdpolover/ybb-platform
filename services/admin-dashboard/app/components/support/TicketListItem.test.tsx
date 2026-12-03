@@ -69,6 +69,17 @@ describe("TicketListItem", () => {
     expect(screen.getByText("Open")).toBeInTheDocument();
   });
 
+  it("does not show the ticket number in the row", () => {
+    renderRow({});
+    expect(screen.queryByText("TKT-001")).not.toBeInTheDocument();
+  });
+
+  it("makes the row the positioning context for its screen-reader text", () => {
+    renderRow({ awaitingReply: true });
+    // An sr-only span is absolutely positioned; without a positioned ancestor it stretches the page.
+    expect(screen.getByRole("button")).toHaveClass("relative");
+  });
+
   it("shows priority only for high and urgent, and the assignee initials", () => {
     const { unmount } = renderRow({ priority: "normal" });
     expect(screen.queryByText("Normal")).not.toBeInTheDocument();

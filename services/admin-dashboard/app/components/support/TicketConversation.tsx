@@ -63,7 +63,7 @@ function OriginalRequestCard({
       </div>
       {description ? (
         <div
-          className="prose prose-xs max-w-none text-zinc-800"
+          className="prose prose-sm prose-p:my-1 prose-ul:my-1 prose-ol:my-1 max-w-none text-zinc-800"
           dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(description) }}
         />
       ) : (
@@ -131,7 +131,7 @@ export function TicketConversation({ ticket }: TicketConversationProps) {
   });
 
   return (
-    <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto bg-zinc-50 p-4">
+    <div ref={scrollRef} className="relative min-h-40 flex-1 space-y-4 overflow-y-auto bg-zinc-50 p-4">
       <OriginalRequestCard
         description={original.description}
         attachments={original.attachments}

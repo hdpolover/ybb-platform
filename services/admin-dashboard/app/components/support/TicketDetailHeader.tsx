@@ -39,23 +39,25 @@ export function TicketDetailHeader({
 
   return (
     <div className="space-y-1">
-      <Button type="button" variant="ghost" size="sm" onClick={onBack} className="-ml-2 lg:hidden">
+      <Button type="button" variant="ghost" size="sm" onClick={onBack} className="-ml-2 xl:hidden">
         <ArrowLeft className="h-3.5 w-3.5" />
         Back to tickets
       </Button>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <h2 className="text-base font-semibold leading-snug text-zinc-900">{ticket.subject}</h2>
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-500">
-            <span className="font-mono text-[11px] text-zinc-400">{ticket.ticketNumber}</span>
+          <h2 title={ticket.subject} className="line-clamp-2 text-base font-semibold leading-snug text-zinc-900">
+            {ticket.subject}
+          </h2>
+          <div className="mt-0.5 flex min-w-0 items-center gap-2 whitespace-nowrap text-xs text-zinc-500">
+            <span className="shrink-0 font-mono text-[11px] text-zinc-400">{ticket.ticketNumber}</span>
             {ticket.participant ? (
               <>
-                <span>{ticket.participant.fullName}</span>
-                <span className="text-zinc-400">{ticket.participant.email}</span>
+                <span className="min-w-0 truncate">{ticket.participant.fullName}</span>
+                <span className="min-w-0 truncate text-zinc-400">{ticket.participant.email}</span>
                 {participantHref ? (
                   <Link
                     href={participantHref}
-                    className="inline-flex items-center gap-1 rounded text-blue-600 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                    className="inline-flex shrink-0 items-center gap-1 rounded text-blue-600 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
                   >
                     View participant
                     <ExternalLink className="h-3 w-3" />

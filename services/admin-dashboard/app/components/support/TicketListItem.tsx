@@ -30,7 +30,6 @@ export function TicketListItem({ ticket, isSelected, showStatus, onSelect }: Tic
   const isStale =
     ticket.status === "open" && now - new Date(ticket.lastMessageAt).getTime() > STALE_MS;
   const showPriority = ticket.priority === "high" || ticket.priority === "urgent";
-  const hasMeta = showStatus || showPriority || assignee !== null;
 
   return (
     <button
@@ -38,7 +37,7 @@ export function TicketListItem({ ticket, isSelected, showStatus, onSelect }: Tic
       onClick={() => onSelect(ticket.id)}
       aria-current={isSelected ? "true" : undefined}
       className={cn(
-        "block w-full border-b border-l-4 border-b-zinc-100 px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600",
+        "relative block w-full border-b border-l-4 border-b-zinc-100 px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600",
         isSelected
           ? "border-l-blue-600 bg-blue-50"
           : cn("bg-white hover:bg-zinc-50", isStale ? "border-l-amber-400" : "border-l-transparent"),
@@ -63,43 +62,40 @@ export function TicketListItem({ ticket, isSelected, showStatus, onSelect }: Tic
           {timeAgo(ticket.lastMessageAt)}
         </span>
       </div>
-      <p className="mt-0.5 flex items-baseline gap-2 text-xs text-zinc-600">
-        <span className="truncate">{ticket.participant?.fullName ?? "Unknown participant"}</span>
-        <span className="shrink-0 font-mono text-[10px] text-zinc-400">{ticket.ticketNumber}</span>
-      </p>
+      <div className="mt-0.5 flex items-center gap-2">
+        <p className="min-w-0 flex-1 truncate text-xs text-zinc-600">
+          {ticket.participant?.fullName ?? "Unknown participant"}
+        </p>
+        {showPriority ? (
+          <Badge variant={PRIORITY_CONFIG[ticket.priority].badgeVariant} className="shrink-0 px-1.5 py-0 text-[10px]">
+            {PRIORITY_CONFIG[ticket.priority].label}
+          </Badge>
+        ) : null}
+        {showStatus ? (
+          <Badge variant={STATUS_CONFIG[ticket.status].badgeVariant} className="shrink-0 px-1.5 py-0 text-[10px]">
+            {STATUS_CONFIG[ticket.status].label}
+          </Badge>
+        ) : null}
+        {assignee ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span
+                role="img"
+                aria-label={`Assigned to ${assignee.name ?? "an admin"}`}
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-[9px] font-semibold text-zinc-700"
+              >
+                {initials(assignee.name ?? "?") || "?"}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>{assignee.name ?? "Assigned admin"}</TooltipContent>
+          </Tooltip>
+        ) : null}
+      </div>
       {lastMessage ? (
         <p className="mt-0.5 truncate text-xs text-zinc-500">
           {lastMessage.isFromAdmin ? "Support: " : ""}
           {lastMessage.preview}
         </p>
-      ) : null}
-      {hasMeta ? (
-        <div className="mt-1.5 flex items-center gap-1.5">
-          {showStatus ? (
-            <Badge variant={STATUS_CONFIG[ticket.status].badgeVariant} className="px-1.5 py-0 text-[10px]">
-              {STATUS_CONFIG[ticket.status].label}
-            </Badge>
-          ) : null}
-          {showPriority ? (
-            <Badge variant={PRIORITY_CONFIG[ticket.priority].badgeVariant} className="px-1.5 py-0 text-[10px]">
-              {PRIORITY_CONFIG[ticket.priority].label}
-            </Badge>
-          ) : null}
-          {assignee ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span
-                  role="img"
-                  aria-label={`Assigned to ${assignee.name ?? "an admin"}`}
-                  className="ml-auto flex h-5 w-5 items-center justify-center rounded-full bg-zinc-200 text-[9px] font-semibold text-zinc-700"
-                >
-                  {initials(assignee.name ?? "?") || "?"}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>{assignee.name ?? "Assigned admin"}</TooltipContent>
-            </Tooltip>
-          ) : null}
-        </div>
       ) : null}
     </button>
   );
