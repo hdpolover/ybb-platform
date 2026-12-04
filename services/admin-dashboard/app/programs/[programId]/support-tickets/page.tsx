@@ -18,7 +18,7 @@ import {
 } from "@/src/shared/api-client";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { useProgramWriteAccess } from "@/app/hooks/useProgramWriteAccess";
-import { programWritePermissions } from "@/lib/admin-access";
+import { getRequiredPermissionsForMenuItem, programWritePermissions } from "@/lib/admin-access";
 import { cn } from "@/lib/utils";
 import { IconTooltipButton } from "@/app/components/support/IconTooltipButton";
 import { TICKETS_PAGE_SIZE } from "@/app/components/support/filters";
@@ -45,7 +45,23 @@ interface QuickEdit {
   row: Partial<ProgramSupportTicketSummary>;
 }
 
+// The inbox hooks fetch on mount, so the permission check sits in a wrapper:
+// an admin without the support menu's permission who opens the URL directly gets
+// the notice and no 403 requests.
 export default function SupportTicketsPage() {
+  const params = useParams<{ programId: string }>();
+  const canReadSupport = useProgramWriteAccess(params.programId, getRequiredPermissionsForMenuItem("support-tickets"));
+  if (!canReadSupport) {
+    return (
+      <section className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-800">
+        You do not have permission to view support tickets for this program.
+      </section>
+    );
+  }
+  return <SupportTicketsInbox />;
+}
+
+function SupportTicketsInbox() {
   const params = useParams<{ programId: string }>();
   const { adminProfile, accessiblePrograms, assignedPrograms, accessConfig } = useAuth();
 

@@ -120,6 +120,12 @@ const APPLICATION_READ_PERMISSIONS = [
   'participants:write',
   'program:write',
 ];
+// Twin of the dashboard's scoring menu rules (scoring, scoring-fully-funded,
+// scoring-interview). Reviewer scores and notes sit behind this, so it is
+// narrower than APPLICATION_READ_PERMISSIONS: participants:* and program:write
+// open the applicant pages but no screen of theirs shows a score. Program Admin
+// reaches scoring through applications:*, so program:write is not needed here.
+const REVIEW_READ_PERMISSIONS = ['review:read', 'review:write', 'applications:read', 'applications:write'];
 // Revenue page menu rule: the registration-fee mismatch table.
 const FEE_MISMATCH_READ_PERMISSIONS = ['payments:read', 'payments:write'];
 // submissions-agreement-letters menu rule.
@@ -983,7 +989,7 @@ export class ApplicationsController {
     @Query('stage', new ParseEnumPipe(ScoringStage)) stage: ScoringStage,
     @Req() req: { user?: { adminId?: string } },
   ): Promise<ApplicationReviewResponseDto> {
-    await this.assertCanReviewApplication(req, applicationId, APPLICATION_READ_PERMISSIONS);
+    await this.assertCanReviewApplication(req, applicationId, REVIEW_READ_PERMISSIONS);
     return this.getApplicationReviewHandler.execute(new GetApplicationReviewQuery(applicationId, stage));
   }
 

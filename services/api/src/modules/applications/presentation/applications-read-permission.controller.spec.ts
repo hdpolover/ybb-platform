@@ -67,12 +67,15 @@ type Route = {
 
 const APPLICATION_READ = ['applications:read', 'applications:write', 'review:read', 'review:write', 'participants:read', 'participants:write', 'program:write'];
 
+// Scoring menu rules: the review read is narrower than the applicant list.
+const REVIEW_READ = ['review:read', 'review:write', 'applications:read', 'applications:write'];
+
 const routes: Route[] = [
   { name: 'GET /applications', anyOf: APPLICATION_READ, send: (s) => request(s).get('/applications').query({ programId: PROGRAM }) },
   { name: 'GET /applications/export', anyOf: APPLICATION_READ, send: (s) => request(s).get('/applications/export').query({ brandId: 'brand-1', programId: PROGRAM }) },
   { name: 'GET /applications/:id', anyOf: APPLICATION_READ, send: (s) => request(s).get('/applications/app-1') },
   { name: 'GET /applications/:id/edit-history', anyOf: APPLICATION_READ, send: (s) => request(s).get('/applications/app-1/edit-history') },
-  { name: 'GET /applications/:id/review', anyOf: APPLICATION_READ, send: (s) => request(s).get('/applications/app-1/review').query({ stage: 'application' }) },
+  { name: 'GET /applications/:id/review', anyOf: REVIEW_READ, send: (s) => request(s).get('/applications/app-1/review').query({ stage: 'application' }) },
   { name: 'GET /applications/registration-fee-mismatches', anyOf: ['payments:read', 'payments:write'], send: (s) => request(s).get('/applications/registration-fee-mismatches').query({ programId: PROGRAM }) },
   { name: 'GET /applications/documents/review-queue', anyOf: ['applications:read', 'applications:write', 'program:write'], send: (s) => request(s).get('/applications/documents/review-queue').query({ programId: PROGRAM }) },
 ];
@@ -175,5 +178,35 @@ describe('admin application read routes require a read permission on the program
   it('the editor role (documents/content only) cannot list applicants', async () => {
     const { res } = await call(routes[0], ROLES.editor);
     expect(res.status).toBe(403);
+  });
+});
+
+// Reviewer scores and notes: only the scoring menu's roles read them.
+describe('GET /applications/:id/review is limited to the scoring roles', () => {
+  const reviewRoute = routes.find((r) => r.name === 'GET /applications/:id/review') as Route;
+  let app: INestApplication;
+  afterEach(async () => {
+    if (app) await app.close();
+  });
+
+  async function status(permissions: string[]) {
+    const built = await bootstrap(holding(permissions));
+    app = built.app;
+    return (await reviewRoute.send(app.getHttpServer())).status;
+  }
+
+  it.each([['finance'], ['digitalMarketing']] as const)('403 for %s', async (role) => {
+    expect(await status(ROLES[role])).toBe(403);
+  });
+
+  // Customer Service holds applications:read, which the scoring menu rule (and
+  // Program Admin's only way into scoring) needs, so it keeps the read. An any-of
+  // set cannot tell it apart from Program Admin.
+  it.each([['reviewer'], ['programAdmin'], ['customerService']] as const)('%s keeps scoring', async (role) => {
+    expect(await status(ROLES[role])).toBe(200);
+  });
+
+  it('participants:* and program:write alone no longer open it', async () => {
+    expect(await status(['participants:read', 'participants:write', 'program:write'])).toBe(403);
   });
 });

@@ -105,6 +105,11 @@ type SupportTicketAttachmentResponse = {
 
 // Mirrors programWritePermissions.support in admin-dashboard/lib/admin-access.ts.
 const SUPPORT_WRITE_PERMISSIONS = ['support:write'];
+// Read-level twin: the dashboard's "support-tickets" menu rule
+// (menuPermissionRules in admin-dashboard/lib/admin-access.ts). Tickets carry
+// participant names, emails and message bodies. admin.manage is platform tier,
+// which assertProgramPermission lets through anyway; it is listed to match the rule.
+const SUPPORT_READ_PERMISSIONS = ['support:read', 'support:write', 'admin.manage'];
 
 @ApiTags('Support')
 @Controller('admin/programs/:programId/support-tickets')
@@ -123,6 +128,13 @@ export class AdminSupportTicketsController {
   private async assertSupportWrite(user: CurrentUserData, programId: string): Promise<void> {
     if (this.isSuperAdmin(user)) return;
     await assertProgramPermission(this.prismaRead, user, programId, SUPPORT_WRITE_PERMISSIONS);
+  }
+
+  // Scope first (assertProgramAdminAccess, 404/403 as before), then the
+  // permission, so an out-of-scope programme still answers like it did.
+  private async assertSupportRead(user: CurrentUserData, programId: string): Promise<void> {
+    if (this.isSuperAdmin(user)) return;
+    await assertProgramPermission(this.prismaRead, user, programId, SUPPORT_READ_PERMISSIONS);
   }
 
   private isJsonObject(value: Prisma.JsonValue): value is Prisma.JsonObject {
@@ -326,6 +338,7 @@ export class AdminSupportTicketsController {
     @Query('assignee') assignee?: string,
   ) {
     const { adminId } = await this.assertProgramAdminAccess(user, programId);
+    await this.assertSupportRead(user, programId);
 
     const sort = parseSort(sortRaw);
     const page = Math.max(1, Number(pageRaw || 1));
@@ -427,6 +440,7 @@ export class AdminSupportTicketsController {
     @Query('assignee') assignee?: string,
   ) {
     const { adminId } = await this.assertProgramAdminAccess(user, programId);
+    await this.assertSupportRead(user, programId);
     const where = await this.buildTicketListWhere(programId, adminId, { priority, search, assignee });
 
     const groups = await this.prisma.supportTicket.groupBy({ by: ['status'], where, _count: { _all: true } });
@@ -450,6 +464,7 @@ export class AdminSupportTicketsController {
   @ApiResponse({ status: 200, description: 'Assignable admins, id and name only' })
   async assignees(@CurrentUser() user: CurrentUserData, @Param('programId') programId: string) {
     const { adminId, adminName } = await this.assertProgramAdminAccess(user, programId);
+    await this.assertSupportRead(user, programId);
     const admins = await this.findAssignableAdmins(programId);
 
     // A super admin is not assigned to the program but can still take a ticket.
@@ -468,6 +483,7 @@ export class AdminSupportTicketsController {
     @Param('id') id: string,
   ) {
     await this.assertProgramAdminAccess(user, programId);
+    await this.assertSupportRead(user, programId);
     const participantIdsInProgram = await this.getProgramParticipantIds(programId);
     const scopeWhere = this.buildProgramScopeWhere(programId, participantIdsInProgram);
 
