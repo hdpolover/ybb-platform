@@ -59,6 +59,9 @@ interface ParticipantProfileTabsProps {
 export function ParticipantProfileTabs({ data, remote }: ParticipantProfileTabsProps) {
   const [activeTab, setActiveTab] = useQueryState("tab", tabParser);
   const visibleTabs = TABS.filter((tab) => tab.id !== "payments" || remote.canViewPayments !== false);
+  // A deep link to a hidden tab (?tab=payments without payments access) would otherwise
+  // render a blank panel with nothing highlighted. The default tab is always visible.
+  const currentTab = visibleTabs.some((tab) => tab.id === activeTab) ? activeTab : DEFAULT_TAB;
 
   return (
     <div className="mt-6 rounded-xl border border-zinc-200 bg-white p-5 shadow-sm">
@@ -66,7 +69,7 @@ export function ParticipantProfileTabs({ data, remote }: ParticipantProfileTabsP
         {/* Wraps instead of scrolling: a horizontal scroller showed a scrollbar and clipped the last tab. */}
         <nav className="-mb-px flex flex-wrap gap-x-4 gap-y-1">
           {visibleTabs.map((tab) => {
-            const isActive = activeTab === tab.id;
+            const isActive = currentTab === tab.id;
             return (
               <button
                 key={tab.id}
@@ -87,26 +90,26 @@ export function ParticipantProfileTabs({ data, remote }: ParticipantProfileTabsP
 
       {/* min-h: a short tab (or a loading one) doesn't collapse the page and yank the scroll position. */}
       <div className="mt-6 min-h-[28rem] animate-in fade-in slide-in-from-bottom-2 duration-300">
-        {activeTab === "personal" && <PersonalDetailsTab data={data.personal} />}
-        {activeTab === "professional" && <ProfessionalProfileTab data={data.professional} />}
-        {activeTab === "entry" && <EntryInformationTab data={data.entry} />}
-        {activeTab === "misc" && <MiscellaneousTab data={data.misc} />}
-        {activeTab === "essays" && <EssaysTab data={{ essays: data.essays }} />}
-        {activeTab === "payments" && remote.canViewPayments !== false && (
+        {currentTab === "personal" && <PersonalDetailsTab data={data.personal} />}
+        {currentTab === "professional" && <ProfessionalProfileTab data={data.professional} />}
+        {currentTab === "entry" && <EntryInformationTab data={data.entry} />}
+        {currentTab === "misc" && <MiscellaneousTab data={data.misc} />}
+        {currentTab === "essays" && <EssaysTab data={{ essays: data.essays }} />}
+        {currentTab === "payments" && (
           <PaymentsTab
             programId={remote.programId}
             applicationId={remote.applicationId}
             participantEmail={remote.participantEmail}
           />
         )}
-        {activeTab === "history" && (
+        {currentTab === "history" && (
           <EditHistoryTab
             applicationId={remote.applicationId}
             changeLabels={remote.changeLabels}
             changeFields={remote.changeFields}
           />
         )}
-        {activeTab === "submitted" && (
+        {currentTab === "submitted" && (
           <SubmittedFormTab
             data={data.submitted}
             applicationId={remote.applicationId}

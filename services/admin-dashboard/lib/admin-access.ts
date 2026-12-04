@@ -199,7 +199,9 @@ export const programWritePermissions = {
 // two in step: a widget fetched without one of these gets a 403 from the API
 // (services/api: applications.controller.ts APPLICATION_READ_PERMISSIONS,
 // payment-admin.controller.ts INVOICE_READ_PERMISSIONS). The sets are the menu
-// rules above, so anyone who can open the page can read what it lists.
+// rules above, so anyone who can open the page can read what it lists. The
+// per-criterion review read (REVIEW_READ_PERMISSIONS) is narrower: only the
+// scoring menu rules, so participants:* and program:write alone are refused.
 export const programReadPermissions = {
   // Applicant names and emails: the submissions, scoring and participants menus.
   applications: [

@@ -195,3 +195,24 @@ describe("Payments tab gating", () => {
     expect(screen.getByRole("button", { name: "Payments" })).toBeInTheDocument();
   });
 });
+
+describe("Tab deep links", () => {
+  const base = { programId: "p1", applicationId: "app-1", changeLabels: new Map(), changeFields: new Map() };
+  const isHighlighted = (name: string) => screen.getByRole("button", { name }).className.includes("border-blue-600");
+
+  it("?tab=payments without payments access falls back to the default tab, highlighted and rendered", () => {
+    render(<ParticipantProfileTabs data={tabsData} remote={{ ...base, canViewPayments: false }} />, {
+      wrapper: withProviders("?tab=payments"),
+    });
+    expect(isHighlighted("Personal Details")).toBe(true);
+    expect(screen.queryByText(/invoice/i)).toBeNull();
+    expect(api.listProgramInvoices).not.toHaveBeenCalled();
+  });
+
+  it("?tab=payments with access still opens Payments", () => {
+    render(<ParticipantProfileTabs data={tabsData} remote={{ ...base, canViewPayments: true }} />, {
+      wrapper: withProviders("?tab=payments"),
+    });
+    expect(isHighlighted("Payments")).toBe(true);
+  });
+});

@@ -392,3 +392,64 @@ describe('AdminSupportTicketsController reply: internal notes', () => {
     expect(tx.supportTicket.update).toHaveBeenCalledWith({ where: { id: 't-1' }, data: { status: 'waiting_response' } });
   });
 });
+
+// Ticket list, counts, assignees and detail (with its messages and attachments)
+// only checked programme assignment. They now also need the dashboard's
+// "support-tickets" menu set, checked after the assignment check.
+const ROLES: Record<string, string[]> = {
+  newsWriter: ['program:read', 'content:read', 'content:write', 'announcements:read', 'announcements:write', 'media:read', 'media:write', 'documents:read'],
+  reviewer: ['program:read', 'applications:read', 'applications:write', 'review:read', 'review:write', 'documents:read'],
+  programAdmin: ['program:read', 'program:write', 'applications:read', 'applications:write', 'participants:read', 'participants:write', 'payments:read', 'documents:read', 'announcements:read', 'media:read'],
+  finance: ['program:read', 'participants:read', 'payments:read', 'payments:write'],
+  editor: ['program:read', 'content:read', 'content:write', 'documents:read', 'documents:write', 'media:read', 'media:write', 'announcements:read', 'announcements:write'],
+  affiliateRecap: ['ambassadors:recap'],
+  digitalMarketing: ['participants:read', 'participants:write', 'support:write', 'support:read', 'payments:read', 'announcements:read', 'media:write'],
+  customerService: ['program:read', 'applications:read', 'participants:read', 'support:read', 'support:write', 'payments:read', 'support:impersonate'],
+};
+
+const reads = [
+  { name: 'list', call: (c: AdminSupportTicketsController, u: never) => c.list(u, PROGRAM_ID) },
+  { name: 'counts', call: (c: AdminSupportTicketsController, u: never) => c.counts(u, PROGRAM_ID) },
+  { name: 'assignees', call: (c: AdminSupportTicketsController, u: never) => c.assignees(u, PROGRAM_ID) },
+  { name: 'detail', call: (c: AdminSupportTicketsController, u: never) => c.getDetail(u, PROGRAM_ID, 't-1') },
+];
+
+describe('AdminSupportTicketsController read permissions', () => {
+  describe.each(reads)('$name', ({ call }) => {
+    it.each(['newsWriter', 'reviewer', 'programAdmin', 'finance', 'editor', 'affiliateRecap'])(
+      '403 for %s before any ticket query',
+      async (role) => {
+        const { controller, prisma } = buildInbox(ROLES[role]);
+        await expect(call(controller, USER)).rejects.toBeInstanceOf(ForbiddenException);
+        expect(prisma.supportTicket.findMany).not.toHaveBeenCalled();
+        expect(prisma.supportTicket.findFirst).not.toHaveBeenCalled();
+        expect(prisma.supportTicket.groupBy).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['support:read', 'support:write'])('passes the permission check for an admin holding only %s', async (permission) => {
+      const { controller } = buildInbox([permission]);
+      // The detail route 404s on the empty mock; getting past the 403 is the point.
+      await call(controller, USER).catch((err) => expect(err).toBeInstanceOf(NotFoundException));
+    });
+
+    it.each(['digitalMarketing', 'customerService'])('%s keeps the inbox', async (role) => {
+      const { controller } = buildInbox(ROLES[role]);
+      await call(controller, USER).catch((err) => expect(err).toBeInstanceOf(NotFoundException));
+    });
+
+    it('a platform-tier admin passes with no permission lookup', async () => {
+      const { controller, prismaRead } = buildInbox([]);
+      await call(controller, SUPER).catch((err) => expect(err).toBeInstanceOf(NotFoundException));
+      expect(prismaRead.admin.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('an unassigned admin still gets the scope error, not the permission one', async () => {
+      const { controller, prisma } = buildInbox(ROLES.newsWriter);
+      prisma.admin.findUnique.mockResolvedValue({ id: 'admin-1', fullName: 'A', adminPrograms: [] });
+      const err = await call(controller, USER).catch((e) => e);
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(err.message).toMatch(/not assigned/);
+    });
+  });
+});

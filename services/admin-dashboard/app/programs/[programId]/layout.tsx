@@ -7,7 +7,12 @@ import { AdminShell } from "@/src/admin/admin-shell";
 import { ProgramSelect } from "../../components/navbar/ProgramSelect";
 import { AccountMenu } from "../../components/navbar/AccountMenu";
 import { programNavSections } from "@/lib/nav-config";
-import { buildPermissionSet, filterProgramNavSectionsByPermissions } from "@/lib/admin-access";
+import {
+  buildPermissionSet,
+  filterProgramNavSectionsByPermissions,
+  getRequiredPermissionsForMenuItem,
+} from "@/lib/admin-access";
+import { useProgramWriteAccess } from "@/app/hooks/useProgramWriteAccess";
 import { listProgramSupportTickets } from "@/src/shared/api-client";
 import { SUPPORT_TICKETS_CHANGED } from "@/app/components/support/types";
 
@@ -57,9 +62,11 @@ export default function ProgramLayout({
 
   // Open support ticket count for the nav badge. Loads once, then again whenever the
   // support screen reports a change (reply, status change, delete) via SUPPORT_TICKETS_CHANGED.
+  // Without the support menu's permission the API answers 403, so do not ask.
+  const canReadSupport = useProgramWriteAccess(programId, getRequiredPermissionsForMenuItem("support-tickets"));
   const [openTicketCount, setOpenTicketCount] = useState(0);
   useEffect(() => {
-    if (!ticketProgramId) return;
+    if (!ticketProgramId || !canReadSupport) return;
     let isMounted = true;
     const loadOpenCount = () => {
       listProgramSupportTickets(ticketProgramId, { status: "open", limit: 1 })
@@ -76,7 +83,7 @@ export default function ProgramLayout({
       isMounted = false;
       window.removeEventListener(SUPPORT_TICKETS_CHANGED, loadOpenCount);
     };
-  }, [ticketProgramId]);
+  }, [ticketProgramId, canReadSupport]);
 
   const navSectionsWithBadges = useMemo(() => {
     if (!openTicketCount) return scopedProgramNavSections;
