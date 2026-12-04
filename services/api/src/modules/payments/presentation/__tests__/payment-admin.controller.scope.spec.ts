@@ -281,3 +281,62 @@ describe('admin/payments write routes require a write permission on the programm
         expect(b.prisma.applicationInvoice.findUnique).toHaveBeenCalled();
     });
 });
+
+// Invoices carry payer names, emails and proofs: scope alone is not enough, the
+// payments menu permission set is required (News Writer, Reviewer, Affiliate
+// Recap hold none of it).
+const INVOICE_READ_ROUTES_NAMES = new Set(['GET invoices', 'GET by-country', 'GET invoices/:id', 'GET invoices/:id/proof']);
+const invoiceReadRoutes = [
+    ...programRoutes.filter((route) => INVOICE_READ_ROUTES_NAMES.has(route.name)).map((route) => ({
+        name: route.name,
+        call: (b: Built) => route.call(b, MINE),
+        probe: route.probe,
+        invoiceProgramIds: undefined as string[] | undefined,
+    })),
+    ...invoiceRoutes.filter((route) => INVOICE_READ_ROUTES_NAMES.has(route.name)).map((route) => ({
+        name: route.name,
+        call: route.call,
+        probe: route.probe,
+        invoiceProgramIds: [MINE] as string[] | undefined,
+    })),
+];
+const NEWS_WRITER = ['program:read', 'content:read', 'content:write', 'announcements:read', 'announcements:write', 'media:read', 'media:write', 'documents:read'];
+const REVIEWER = ['program:read', 'applications:read', 'applications:write', 'review:read', 'review:write', 'documents:read'];
+const roleAdmin = (permissions: string[]) => ({ ...ASSIGNED_ADMIN, role: { name: 'Scoped', permissions }, adminPrograms: [{ programId: MINE, permissions: [] }] });
+
+describe('admin/payments invoice read routes require a payments permission', () => {
+    it.each(invoiceReadRoutes)('$name: 403 for News Writer, Reviewer and ambassadors:recap, nothing reached', async ({ call, probe, invoiceProgramIds }) => {
+        for (const permissions of [NEWS_WRITER, REVIEWER, ['ambassadors:recap']]) {
+            const b = await build({ admin: roleAdmin(permissions), invoiceProgramIds });
+            await expect(call(b)).rejects.toBeInstanceOf(ForbiddenException);
+            expect(probe(b)).not.toHaveBeenCalled();
+            expect(b.paymentServiceClient.get).not.toHaveBeenCalled();
+        }
+    });
+
+    const readPermissions = ['payments:read', 'payments:write', 'program:write'];
+    const readCases = invoiceReadRoutes.flatMap((route) => readPermissions.map((permission) => ({ ...route, permission })));
+    it.each(readCases)('$name: passes for an in-scope admin holding $permission', async ({ call, probe, invoiceProgramIds, permission }) => {
+        const b = await build({ admin: roleAdmin([permission]), invoiceProgramIds });
+        await call(b).catch(() => undefined);
+        expect(probe(b)).toHaveBeenCalled();
+    });
+
+    it.each(invoiceReadRoutes)('$name: a platform admin without the permission passes', async ({ call, probe, invoiceProgramIds }) => {
+        const b = await build({ admin: PLATFORM_ADMIN, invoiceProgramIds });
+        await call(b).catch(() => undefined);
+        expect(probe(b)).toHaveBeenCalled();
+    });
+
+    // payments:read roles that use the invoice pages today: Digital Marketing, Program Admin, Finance, Customer Service.
+    it.each([
+        ['Digital Marketing', ['participants:read', 'participants:write', 'support:write', 'support:read', 'payments:read', 'announcements:read', 'media:write']],
+        ['Program Admin', ['program:read', 'program:write', 'applications:read', 'participants:read', 'payments:read']],
+        ['Finance', ['program:read', 'participants:read', 'payments:read', 'payments:write']],
+        ['Customer Service', ['program:read', 'applications:read', 'participants:read', 'support:read', 'payments:read']],
+    ])('%s keeps the invoice list', async (_name, permissions) => {
+        const b = await build({ admin: roleAdmin(permissions) });
+        await b.controller.listInvoices({ programId: MINE }, USER).catch(() => undefined);
+        expect(b.readPrisma.$queryRaw).toHaveBeenCalled();
+    });
+});

@@ -195,6 +195,26 @@ export const programWritePermissions = {
   ambassadors: ["participants:write", "program:write"],
 } as const satisfies Record<string, readonly string[]>;
 
+// Read permissions the API enforces on the data behind each widget. Keep the
+// two in step: a widget fetched without one of these gets a 403 from the API
+// (services/api: applications.controller.ts APPLICATION_READ_PERMISSIONS,
+// payment-admin.controller.ts INVOICE_READ_PERMISSIONS). The sets are the menu
+// rules above, so anyone who can open the page can read what it lists.
+export const programReadPermissions = {
+  // Applicant names and emails: the submissions, scoring and participants menus.
+  applications: [
+    "applications:read",
+    "applications:write",
+    "review:read",
+    "review:write",
+    "participants:read",
+    "participants:write",
+    "program:write",
+  ],
+  // Invoice list, detail and proof: the payments menu.
+  invoices: ["payments:read", "payments:write", "program:write"],
+} as const satisfies Record<string, readonly string[]>;
+
 export function getRequiredPermissionsForMenuItem(itemId: string): string[] {
   return menuPermissionRules[itemId] ?? [];
 }

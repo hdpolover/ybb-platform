@@ -47,6 +47,8 @@ export interface ParticipantRemoteTabsContext {
   changeFields: ReadonlyMap<string, FieldFormatShape>;
   /** Pre-fills the payments page search when the Payments tab can't show every invoice. */
   participantEmail?: string;
+  /** False hides the Payments tab: the invoice list needs a payments permission the admin lacks. Default true. */
+  canViewPayments?: boolean;
 }
 
 interface ParticipantProfileTabsProps {
@@ -56,13 +58,14 @@ interface ParticipantProfileTabsProps {
 
 export function ParticipantProfileTabs({ data, remote }: ParticipantProfileTabsProps) {
   const [activeTab, setActiveTab] = useQueryState("tab", tabParser);
+  const visibleTabs = TABS.filter((tab) => tab.id !== "payments" || remote.canViewPayments !== false);
 
   return (
     <div className="mt-6 rounded-xl border border-zinc-200 bg-white p-5 shadow-sm">
       <div className="border-b border-zinc-200">
         {/* Wraps instead of scrolling: a horizontal scroller showed a scrollbar and clipped the last tab. */}
         <nav className="-mb-px flex flex-wrap gap-x-4 gap-y-1">
-          {TABS.map((tab) => {
+          {visibleTabs.map((tab) => {
             const isActive = activeTab === tab.id;
             return (
               <button
@@ -89,7 +92,7 @@ export function ParticipantProfileTabs({ data, remote }: ParticipantProfileTabsP
         {activeTab === "entry" && <EntryInformationTab data={data.entry} />}
         {activeTab === "misc" && <MiscellaneousTab data={data.misc} />}
         {activeTab === "essays" && <EssaysTab data={{ essays: data.essays }} />}
-        {activeTab === "payments" && (
+        {activeTab === "payments" && remote.canViewPayments !== false && (
           <PaymentsTab
             programId={remote.programId}
             applicationId={remote.applicationId}

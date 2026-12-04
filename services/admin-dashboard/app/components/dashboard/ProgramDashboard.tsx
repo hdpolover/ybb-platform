@@ -17,7 +17,13 @@ import {
 import { useAuth } from "@/app/contexts/AuthContext";
 import Link from "next/link";
 import { NewEmailCampaignButton } from "@/app/components/program/NewEmailCampaignButton";
-import { buildPermissionSet, hasRequiredPermissions } from "@/lib/admin-access";
+import {
+  buildPermissionSet,
+  getRequiredPermissionsForMenuItem,
+  hasRequiredPermissions,
+  programReadPermissions,
+} from "@/lib/admin-access";
+import { useProgramWriteAccess } from "@/app/hooks/useProgramWriteAccess";
 
 type ProgramDashboardProps = {
   selectedProgramId: string;
@@ -526,6 +532,12 @@ export function ProgramDashboard({ selectedProgramId }: ProgramDashboardProps) {
     [accessConfig.canAccessPlatform, adminProfile, resolvedProgramId],
   );
 
+  // A widget whose API the admin may not read is neither fetched nor rendered:
+  // the API answers 403 and the card would show a broken state.
+  const canReadApplications = useProgramWriteAccess(resolvedProgramId, programReadPermissions.applications);
+  const canReadInvoices = useProgramWriteAccess(resolvedProgramId, programReadPermissions.invoices);
+  const canReadSupport = useProgramWriteAccess(resolvedProgramId, getRequiredPermissionsForMenuItem("support-tickets"));
+
   // KPI data (feeds the top stat strip)
   const fetchDashboard = useCallback(async () => {
     setLoading(true);
@@ -546,6 +558,10 @@ export function ProgramDashboard({ selectedProgramId }: ProgramDashboardProps) {
 
   // Support tickets (pre-fetched here to pass count as badge)
   const fetchTickets = useCallback(async () => {
+    if (!canReadSupport) {
+      setLoadingTickets(false);
+      return;
+    }
     setLoadingTickets(true);
     try {
       const response = await listProgramSupportTickets(resolvedProgramId, {
@@ -559,7 +575,7 @@ export function ProgramDashboard({ selectedProgramId }: ProgramDashboardProps) {
     } finally {
       setLoadingTickets(false);
     }
-  }, [resolvedProgramId]);
+  }, [resolvedProgramId, canReadSupport]);
 
   useEffect(() => {
     void fetchTickets();
@@ -583,28 +599,36 @@ export function ProgramDashboard({ selectedProgramId }: ProgramDashboardProps) {
 
       {/* Operational command center */}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        <ApplicationsWidget
-          programId={resolvedProgramId}
-          selectedProgramId={selectedProgramId}
-        />
-        <PaymentsWidget
-          programId={resolvedProgramId}
-          selectedProgramId={selectedProgramId}
-        />
-        <RecentRegistrationsWidget
-          programId={resolvedProgramId}
-          selectedProgramId={selectedProgramId}
-        />
+        {canReadApplications && (
+          <ApplicationsWidget
+            programId={resolvedProgramId}
+            selectedProgramId={selectedProgramId}
+          />
+        )}
+        {canReadInvoices && (
+          <PaymentsWidget
+            programId={resolvedProgramId}
+            selectedProgramId={selectedProgramId}
+          />
+        )}
+        {canReadApplications && (
+          <RecentRegistrationsWidget
+            programId={resolvedProgramId}
+            selectedProgramId={selectedProgramId}
+          />
+        )}
         <DeadlineWidget
           programId={resolvedProgramId}
           selectedProgramId={selectedProgramId}
         />
-        <SupportTicketsWidget
-          selectedProgramId={selectedProgramId}
-          openTickets={openTickets}
-          openTicketCount={openTicketCount}
-          loading={loadingTickets}
-        />
+        {canReadSupport && (
+          <SupportTicketsWidget
+            selectedProgramId={selectedProgramId}
+            openTickets={openTickets}
+            openTicketCount={openTicketCount}
+            loading={loadingTickets}
+          />
+        )}
       </div>
     </div>
   );

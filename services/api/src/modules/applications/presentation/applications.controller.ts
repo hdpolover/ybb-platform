@@ -32,7 +32,7 @@ import {
   getRequestAdminScope,
   orNotFound,
 } from '@shared/guards/admin-scope.guard';
-import { assertProgramPermission } from '@shared/guards/admin-permission.guard';
+import { assertProgramPermission, programIdsWithPermission } from '@shared/guards/admin-permission.guard';
 import { AuditTrail } from '@shared/decorators/audit-trail.decorator';
 import { ChangeType, PaymentStatus, ScoringStage } from '@prisma/client';
 
@@ -109,6 +109,21 @@ const APPLICATION_WRITE_PERMISSIONS = ['applications:write'];
 const REVIEW_WRITE_PERMISSIONS = ['review:write', 'applications:write'];
 // Admin submit / payment intent are also offered on the payments page.
 const APPLICATION_PAYMENT_WRITE_PERMISSIONS = ['applications:write', 'payments:write'];
+// Read-level twin: the union of the dashboard's submissions, scoring and
+// participants menu rules. Applicant names and emails sit behind this.
+const APPLICATION_READ_PERMISSIONS = [
+  'applications:read',
+  'applications:write',
+  'review:read',
+  'review:write',
+  'participants:read',
+  'participants:write',
+  'program:write',
+];
+// Revenue page menu rule: the registration-fee mismatch table.
+const FEE_MISMATCH_READ_PERMISSIONS = ['payments:read', 'payments:write'];
+// submissions-agreement-letters menu rule.
+const DOCUMENT_QUEUE_READ_PERMISSIONS = ['applications:read', 'applications:write', 'program:write'];
 
 /**
  * Applications Controller
@@ -261,6 +276,7 @@ export class ApplicationsController {
     req: { user?: { adminId?: string } },
     brandId?: string,
     programId?: string,
+    requiredPermissions?: readonly string[],
   ): Promise<{ brandId?: string; programId?: string; programIds?: string[] }> {
     const scope = await getRequestAdminScope(this.readPrisma, req);
 
@@ -270,6 +286,10 @@ export class ApplicationsController {
 
     if (programId) {
       await assertProgramAccess(this.readPrisma, scope, programId);
+      // In scope but missing the permission: 403, after the scope check above.
+      if (requiredPermissions) {
+        await assertProgramPermission(this.readPrisma, req.user, programId, requiredPermissions);
+      }
       return { programId };
     }
 
@@ -279,7 +299,12 @@ export class ApplicationsController {
       return { brandId };
     }
 
-    return { programIds: scope.allowedProgramIds ?? [] };
+    const programIds = scope.allowedProgramIds ?? [];
+    return {
+      programIds: requiredPermissions
+        ? await programIdsWithPermission(this.readPrisma, req.user, programIds, requiredPermissions)
+        : programIds,
+    };
   }
 
   // Scoring is a regular-admin job even though editing rubric weights (the
@@ -452,7 +477,7 @@ export class ApplicationsController {
     this.validateListFilters({ registrationPaymentStatus, programPaymentStatus });
     const scoreStatus = this.parseScoreStatus(rawScoreStatus);
 
-    const scoped = await this.resolveScopedFilters(req ?? {}, brandId, programId);
+    const scoped = await this.resolveScopedFilters(req ?? {}, brandId, programId, APPLICATION_READ_PERMISSIONS);
 
     // Handler is injected directly (practical CQRS pattern) because QueryBus
     // generic return type doesn't carry StreamableFile cleanly.
@@ -522,7 +547,7 @@ export class ApplicationsController {
     });
     const scoreStatus = this.parseScoreStatus(rawScoreStatus);
 
-    const scoped = await this.resolveScopedFilters(req ?? {}, brandId, programId);
+    const scoped = await this.resolveScopedFilters(req ?? {}, brandId, programId, APPLICATION_READ_PERMISSIONS);
     if (scoped.programIds) {
       // This listing filters on one brand or one program at a time, so an admin
       // holding only program assignments has to name which one.
@@ -666,7 +691,7 @@ export class ApplicationsController {
 
     // Same scoping as the plain list endpoint: a brand/assigned-scope admin
     // can only run this against a program they're actually allowed to see.
-    const scoped = await this.resolveScopedFilters(req ?? {}, undefined, programId);
+    const scoped = await this.resolveScopedFilters(req ?? {}, undefined, programId, FEE_MISMATCH_READ_PERMISSIONS);
     if (scoped.programIds) {
       throw new ForbiddenException('Specify a programId you have access to.');
     }
@@ -703,7 +728,7 @@ export class ApplicationsController {
 
     // Same scoping as the plain list endpoint: a brand/assigned-scope admin
     // can only run this against a program they're actually allowed to see.
-    const scoped = await this.resolveScopedFilters(req ?? {}, undefined, programId);
+    const scoped = await this.resolveScopedFilters(req ?? {}, undefined, programId, DOCUMENT_QUEUE_READ_PERMISSIONS);
     if (scoped.programIds) {
       throw new ForbiddenException('Specify a programId you have access to.');
     }
@@ -729,7 +754,7 @@ export class ApplicationsController {
     @Req() req: { user?: { adminId?: string } },
   ): Promise<ApplicationResponseDto> {
     this.logger.log(`Getting application ${id}`);
-    await this.assertCanReviewApplication(req, id);
+    await this.assertCanReviewApplication(req, id, APPLICATION_READ_PERMISSIONS);
 
     const query = new GetApplicationQuery(id, includeRelations);
     return this.getApplicationHandler.execute(query);
@@ -910,7 +935,7 @@ export class ApplicationsController {
     @Param('id') id: string,
     @Req() req: { user?: { adminId?: string } },
   ): Promise<ApplicationEditHistoryEntryDto[]> {
-    await this.assertCanReviewApplication(req, id);
+    await this.assertCanReviewApplication(req, id, APPLICATION_READ_PERMISSIONS);
     return this.getApplicationEditHistoryHandler.execute(new GetApplicationEditHistoryQuery(id));
   }
 
@@ -958,7 +983,7 @@ export class ApplicationsController {
     @Query('stage', new ParseEnumPipe(ScoringStage)) stage: ScoringStage,
     @Req() req: { user?: { adminId?: string } },
   ): Promise<ApplicationReviewResponseDto> {
-    await this.assertCanReviewApplication(req, applicationId);
+    await this.assertCanReviewApplication(req, applicationId, APPLICATION_READ_PERMISSIONS);
     return this.getApplicationReviewHandler.execute(new GetApplicationReviewQuery(applicationId, stage));
   }
 

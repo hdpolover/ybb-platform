@@ -12,7 +12,7 @@ import { ParticipantProfileTabs, type ParticipantRemoteTabsContext } from "@/app
 import { editHistoryQueryKey } from "@/app/components/participants/tabs/EditHistoryTab";
 import { EditSubmissionDrawer } from "@/app/components/participants/EditSubmissionDrawer";
 import { useProgramWriteAccess } from "@/app/hooks/useProgramWriteAccess";
-import { programWritePermissions } from "@/lib/admin-access";
+import { programReadPermissions, programWritePermissions } from "@/lib/admin-access";
 import type { PersonalDetails } from "@/app/components/participants/tabs/PersonalDetailsTab";
 import type { ProfessionalProfile } from "@/app/components/participants/tabs/ProfessionalProfileTab";
 import type { EntryInformation } from "@/app/components/participants/tabs/EntryInformationTab";
@@ -155,6 +155,8 @@ export default function ParticipantDetailPage() {
   const { programId: programIdParam, accountId } = params;
   // participants:write (Digital Marketing) is not enough: the API wants applications:write.
   const canEditSubmission = useProgramWriteAccess(programIdParam, programWritePermissions.applicationEdit);
+  // The Payments tab lists invoices, which the API gates on a payments permission.
+  const canViewPayments = useProgramWriteAccess(programIdParam, programReadPermissions.invoices);
   const { accessiblePrograms, accessConfig } = useAuth();
   // Super admins keep the full, secret-gated login; everyone else with
   // support:impersonate gets a read-only view (API decides, this is a courtesy).
@@ -206,8 +208,9 @@ export default function ParticipantDetailPage() {
       changeLabels: buildChangeLabels(rawApplication.submissionForm?.sections, rawApplication.essays),
       changeFields: buildChangeFields(rawApplication.submissionForm?.sections),
       participantEmail: rawApplication.participant?.email ?? undefined,
+      canViewPayments,
     };
-  }, [rawApplication, programId]);
+  }, [rawApplication, programId, canViewPayments]);
 
   useEffect(() => {
     if (!programId || !accountId) return;

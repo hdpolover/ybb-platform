@@ -376,10 +376,10 @@ describe('admin application write routes require a write permission', () => {
     expect(target.execute).toHaveBeenCalled();
   });
 
-  it('read routes stay open to an in-scope admin without write permissions', async () => {
+  it('read routes stay open to an in-scope admin with a read permission and no write permissions', async () => {
     const target = { execute: jest.fn().mockResolvedValue({ id: 'app-1' }) };
     app = await bootstrap(
-      buildReadPrisma({ adminProgramId: 'program-A', applicationProgramId: 'program-A', permissions: [] }),
+      buildReadPrisma({ adminProgramId: 'program-A', applicationProgramId: 'program-A', permissions: ['applications:read'] }),
       { execute: jest.fn() },
       noop,
       [[GetApplicationHandler, target]],

@@ -17,6 +17,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/app/contexts/AuthContext";
+import { useProgramWriteAccess } from "@/app/hooks/useProgramWriteAccess";
+import { programReadPermissions } from "@/lib/admin-access";
 import {
   Dialog,
   DialogContent,
@@ -526,6 +528,8 @@ interface LoaTemplateEditorProps {
 
 export function LoaTemplateEditor({ programId, canWrite = true, onTemplateChange }: LoaTemplateEditorProps) {
   const resolvedProgramId = useResolvedProgramId(programId);
+  // The participant picker lists applicants, which the API gates on application read.
+  const canPickParticipant = useProgramWriteAccess(programId, programReadPermissions.applications);
   const { accessiblePrograms, adminProfile } = useAuth();
   const program = accessiblePrograms.find(
     (p) => p.programId === programId || p.programSlug === programId,
@@ -1029,14 +1033,16 @@ export function LoaTemplateEditor({ programId, canWrite = true, onTemplateChange
                     </span>
                   </div>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setPickerOpen(true)}
-                  aria-label="Change participant"
-                  className="cursor-pointer rounded px-1 py-0.5 text-[11px] font-medium text-blue-600 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-                >
-                  [change]
-                </button>
+                {canPickParticipant && (
+                  <button
+                    type="button"
+                    onClick={() => setPickerOpen(true)}
+                    aria-label="Change participant"
+                    className="cursor-pointer rounded px-1 py-0.5 text-[11px] font-medium text-blue-600 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+                  >
+                    [change]
+                  </button>
+                )}
               </div>
               <div className="flex flex-1 gap-2 overflow-hidden">
                 <PreviewPane
