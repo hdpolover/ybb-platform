@@ -190,7 +190,7 @@ describe('ApplicationsController GET /applications admin scope', () => {
     ...overrides,
   });
   // Explicit admin_programs row: the only way a non-platform admin reaches a program.
-  const assignedAdminRow = adminRow({ adminPrograms: [{ programId: 'prog-mine', permissions: [] }] });
+  const assignedAdminRow = adminRow({ adminPrograms: [{ programId: 'prog-mine', permissions: ['applications:read'] }] });
   // admin_brands row only: grants nothing (owner policy 2026-11-19).
   const brandRowOnlyAdminRow = adminRow({ adminBrands: [{ brandId: 'brand-mine', permissions: [] }] });
   const programRows: Record<string, { id: string; brandId: string; name: string; deletedAt: null }> = {

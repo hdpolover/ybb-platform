@@ -5,6 +5,7 @@ import {
   buildPermissionSet,
   getRequiredPermissionsForMenuItem,
   hasRequiredPermissions,
+  programReadPermissions,
   programWritePermissions,
 } from "./admin-access";
 
@@ -171,5 +172,56 @@ describe("buildPermissionSet scopes program grants like the API", () => {
 
   it("gives an unassigned program only the role and custom permissions", () => {
     expect(seesAmbassadors("p-other")).toBe(false);
+  });
+});
+
+describe("programReadPermissions gate the landing-page widgets like the API", () => {
+  const roles: Record<string, string[]> = {
+    ...ROLES,
+    finance: ["program:read", "participants:read", "payments:read", "payments:write"],
+    customerService: ["program:read", "applications:read", "participants:read", "support:read", "support:write", "payments:read", "support:impersonate"],
+    editor: ["program:read", "content:read", "content:write", "documents:read", "documents:write", "media:read", "media:write", "announcements:read", "announcements:write"],
+  };
+  const reads = (role: string, set: keyof typeof programReadPermissions) =>
+    hasRequiredPermissions(new Set(roles[role]), programReadPermissions[set]);
+
+  it.each([
+    // Neither the News Writer nor the recap-only admin may read applicants or invoices.
+    ["newsWriter", "applications", false],
+    ["newsWriter", "invoices", false],
+    ["affiliateRecap", "applications", false],
+    ["affiliateRecap", "invoices", false],
+    ["editor", "applications", false],
+    ["editor", "invoices", false],
+    // Roles that use these pages today keep them.
+    ["reviewer", "applications", true],
+    ["reviewer", "invoices", false],
+    ["digitalMarketing", "applications", true],
+    ["digitalMarketing", "invoices", true],
+    ["programAdmin", "applications", true],
+    ["programAdmin", "invoices", true],
+    ["finance", "applications", true],
+    ["finance", "invoices", true],
+    ["customerService", "applications", true],
+    ["customerService", "invoices", true],
+  ] as const)("%s reads %s: %s", (role, set, expected) => {
+    expect(reads(role, set)).toBe(expected);
+  });
+
+  it("every admin who sees a page that lists applicants or invoices can read them", () => {
+    const applicantMenus = ["submissions", "scoring", "scoring-fully-funded", "scoring-interview", "participants"];
+    for (const menu of applicantMenus) {
+      for (const permission of getRequiredPermissionsForMenuItem(menu)) {
+        expect(programReadPermissions.applications).toContain(permission);
+      }
+    }
+    for (const permission of getRequiredPermissionsForMenuItem("payments")) {
+      expect(programReadPermissions.invoices).toContain(permission);
+    }
+  });
+
+  it("the platform tier is not narrowed here: grant-all permissions pass", () => {
+    expect(hasRequiredPermissions(new Set(["*"]), programReadPermissions.applications)).toBe(true);
+    expect(hasRequiredPermissions(new Set(["*"]), programReadPermissions.invoices)).toBe(true);
   });
 });

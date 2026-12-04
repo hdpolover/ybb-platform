@@ -112,6 +112,9 @@ const NOTIFY_PAYMENT_ISSUE_BATCH_SIZE = 50;
 // payments:read (Digital Marketing, Program Admin) only views. The per-program
 // method overlay is program configuration, so program:write also counts there.
 const PAYMENT_WRITE_PERMISSIONS = ['payments:write'];
+// Read-level twin: the dashboard's payments menu rule. Invoices carry payer
+// names, emails and proofs, so being in the programme's scope is not enough.
+const INVOICE_READ_PERMISSIONS = ['payments:read', 'payments:write', 'program:write'];
 const PROGRAM_PAYMENT_CONFIG_PERMISSIONS = ['payments:write', 'program:write'];
 // Mailing a participant about their own invoice (resending a paid receipt, a
 // payment-help email) is a support reply, not a money move; program:write runs
@@ -199,7 +202,7 @@ export class PaymentAdminController {
         } = query;
 
         if (!programId) throw new HttpException('programId is required', 400);
-        await this.assertCanAccessProgram(user, programId);
+        await this.assertCanAccessProgram(user, programId, INVOICE_READ_PERMISSIONS);
 
         // Validated here (before the obsolete-invoice query) so an invalid payerType
         // 400s immediately rather than after an unnecessary DB round trip.
@@ -679,7 +682,7 @@ export class PaymentAdminController {
         @CurrentUser() user?: CurrentUserData,
     ): Promise<PaymentsByCountryResponse> {
         if (!programId) throw new HttpException('programId is required', 400);
-        await this.assertCanAccessProgram(user, programId);
+        await this.assertCanAccessProgram(user, programId, INVOICE_READ_PERMISSIONS);
         return this.buildPaymentsByCountry(programId);
     }
 
@@ -738,7 +741,7 @@ export class PaymentAdminController {
         // Guard non-UUID ids (e.g. a gateway timestamp passed as :id) so Prisma's
         // uuid cast doesn't throw an unhandled 500 — surface a clean 404 instead.
         if (!this.isValidUUID(id)) throw new HttpException('Invoice not found', 404);
-        await this.assertCanAccessInvoices(user, [id]);
+        await this.assertCanAccessInvoices(user, [id], INVOICE_READ_PERMISSIONS);
         // The invoice lookup and the payment-method catalog fetch don't depend
         // on each other, so run them concurrently instead of back-to-back.
         const [invoice, paymentMethodCatalog] = await Promise.all([
@@ -829,7 +832,7 @@ export class PaymentAdminController {
     @ApiOperation({ summary: 'Download payment proof file (Admin)' })
     async downloadInvoiceProof(@Param('id') id: string, @Res() res: Response, @CurrentUser() user?: CurrentUserData) {
         if (!this.isValidUUID(id)) throw new HttpException('Invoice not found', 404);
-        await this.assertCanAccessInvoices(user, [id]);
+        await this.assertCanAccessInvoices(user, [id], INVOICE_READ_PERMISSIONS);
 
         const invoice = await this.prisma.applicationInvoice.findUnique({
             where: { id },

@@ -180,3 +180,18 @@ describe("As Submitted tab", () => {
     expect(screen.queryByText("Edited by admin")).toBeNull();
   });
 });
+
+describe("Payments tab gating", () => {
+  const base = { programId: "p1", applicationId: "app-1", changeLabels: new Map(), changeFields: new Map() };
+
+  it("is hidden when the admin cannot read invoices", () => {
+    render(<ParticipantProfileTabs data={tabsData} remote={{ ...base, canViewPayments: false }} />, { wrapper: withProviders() });
+    expect(screen.queryByRole("button", { name: "Payments" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Edit History" })).toBeInTheDocument();
+  });
+
+  it("is shown by default and when allowed", () => {
+    render(<ParticipantProfileTabs data={tabsData} remote={{ ...base, canViewPayments: true }} />, { wrapper: withProviders() });
+    expect(screen.getByRole("button", { name: "Payments" })).toBeInTheDocument();
+  });
+});
