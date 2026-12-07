@@ -1,4 +1,4 @@
-import { Controller, Get, Post, HttpCode, Body, Param, Query, UseGuards, UnauthorizedException, BadRequestException, NotFoundException, UseInterceptors, UploadedFile, StreamableFile, Header, ForbiddenException, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { Controller, Get, Post, HttpCode, Body, Param, Query, UseGuards, UnauthorizedException, BadRequestException, NotFoundException, UseInterceptors, UploadedFile, StreamableFile, Header, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { Readable } from 'stream';
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
@@ -584,12 +584,11 @@ export class PortalController {
     ): Promise<StreamableFile> {
         const { userId, brandId } = user;
         if (!userId) throw new UnauthorizedException();
-        // Assigns the document number and records the download: a write behind a GET.
-        if (user.impersonationMode === 'read_only') {
-            throw new ForbiddenException('Read-only support view: LOA download is disabled');
-        }
-
-        const { buffer, filename } = await this.loaDownloadService.downloadLoa(userId, brandId, programId);
+        // A real download assigns the number and records it (a write behind a GET);
+        // the read-only support view renders an already-issued letter and writes nothing.
+        const { buffer, filename } = await this.loaDownloadService.downloadLoa(userId, brandId, programId, {
+            readOnly: user.impersonationMode === 'read_only',
+        });
 
         return new StreamableFile(buffer, {
             type: 'application/pdf',

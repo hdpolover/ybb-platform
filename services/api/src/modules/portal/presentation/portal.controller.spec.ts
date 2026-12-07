@@ -23,6 +23,7 @@ import {
 
 describe('PortalController', () => {
   let controller: PortalController;
+  let loaDownloadService: LoaDownloadService;
   let queryBus: QueryBus;
   let paymentServiceClient: PaymentServiceHttpClient;
   let prismaService: PrismaService;
@@ -68,6 +69,7 @@ describe('PortalController', () => {
     .compile();
 
     controller = module.get<PortalController>(PortalController);
+    loaDownloadService = module.get(LoaDownloadService);
     queryBus = module.get<QueryBus>(QueryBus);
     paymentServiceClient = module.get<PaymentServiceHttpClient>(PaymentServiceHttpClient);
     prismaService = module.get<PrismaService>(PrismaService);
@@ -258,10 +260,20 @@ describe('PortalController', () => {
   });
 
   describe('read-only support view', () => {
-    it('refuses the LOA download, which assigns a number and records the download', async () => {
-      await expect(
-        controller.downloadLoa({ userId: 'u1', brandId: 'b1', impersonationMode: 'read_only' } as never),
-      ).rejects.toThrow('Read-only support view');
+    it('asks the LOA service for a write-free render (no number assignment, no download tracking)', async () => {
+      (loaDownloadService.downloadLoa as jest.Mock).mockResolvedValue({ buffer: Buffer.from('pdf'), filename: 'LOA-1.pdf' });
+
+      await controller.downloadLoa({ userId: 'u1', brandId: 'b1', impersonationMode: 'read_only' } as never, 'p1');
+
+      expect(loaDownloadService.downloadLoa).toHaveBeenCalledWith('u1', 'b1', 'p1', { readOnly: true });
+    });
+
+    it('a normal participant session is not read-only', async () => {
+      (loaDownloadService.downloadLoa as jest.Mock).mockResolvedValue({ buffer: Buffer.from('pdf'), filename: 'LOA-1.pdf' });
+
+      await controller.downloadLoa({ userId: 'u1', brandId: 'b1' } as never);
+
+      expect(loaDownloadService.downloadLoa).toHaveBeenCalledWith('u1', 'b1', undefined, { readOnly: false });
     });
   });
 });

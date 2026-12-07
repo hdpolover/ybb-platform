@@ -56,7 +56,7 @@ describe('LoaDownloadService', () => {
         },
         {
           provide: LoaDocumentNumberService,
-          useValue: { assignOrGet: jest.fn() },
+          useValue: { assignOrGet: jest.fn(), findExisting: jest.fn() },
         },
         {
           provide: LoaRenderDataService,
@@ -333,6 +333,34 @@ describe('LoaDownloadService', () => {
           signerTitle: expect.any(String),
         }),
       );
+    });
+
+    describe('read-only support view', () => {
+      it('renders the already-issued number and writes nothing', async () => {
+        mockHappyPath();
+        (loaDocumentNumberService.findExisting as jest.Mock).mockResolvedValue({
+          id: 'doc-1',
+          documentNumber: 'LOA-2026-0007',
+        });
+
+        const result = await service.downloadLoa('user-1', 'brand-1', undefined, { readOnly: true });
+
+        expect(result.filename).toBe('LOA-LOA-2026-0007.pdf');
+        expect(loaDocumentNumberService.assignOrGet).not.toHaveBeenCalled();
+        expect(prisma.participantDocument.update).not.toHaveBeenCalled();
+        expect(prisma.participantDocument.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('refuses when the participant never opened the letter, rather than minting a number', async () => {
+        mockHappyPath();
+        (loaDocumentNumberService.findExisting as jest.Mock).mockResolvedValue(null);
+
+        await expect(service.downloadLoa('user-1', 'brand-1', undefined, { readOnly: true })).rejects.toThrow(
+          ForbiddenException,
+        );
+        expect(loaDocumentNumberService.assignOrGet).not.toHaveBeenCalled();
+        expect(fileServiceClient.generateLoa).not.toHaveBeenCalled();
+      });
     });
   });
 });

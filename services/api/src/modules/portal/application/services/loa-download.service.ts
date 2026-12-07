@@ -86,7 +86,17 @@ export class LoaDownloadService {
     );
   }
 
-  async downloadLoa(userId: string, brandId: string, programId?: string): Promise<LoaDownloadResult> {
+  /**
+   * `readOnly` is the support "view as participant" session: it renders a letter that
+   * already has a number and writes nothing - no number assignment, no download
+   * tracking - so an admin checking the letter never changes what the participant has.
+   */
+  async downloadLoa(
+    userId: string,
+    brandId: string,
+    programId?: string,
+    { readOnly = false }: { readOnly?: boolean } = {},
+  ): Promise<LoaDownloadResult> {
     // 1. Resolve participant
     const participant = await this.portalCacheService.getParticipantProfile(userId);
     if (!participant) throw new NotFoundException('Participant not found');
@@ -145,12 +155,9 @@ export class LoaDownloadService {
     // safely later under concurrency.
     const slugToken = (program.slug ?? '').toUpperCase().replace(/[^A-Z0-9]+/g, '').slice(0, 20);
     const programCode = slugToken ? `${program.year}-${slugToken}` : String(program.year);
-    const { docNumber, existingDocId } = await this.loaDocumentNumberService.assignOrGet(
-      application.id,
-      program.id,
-      programCode,
-      template.id,
-    );
+    const { docNumber, existingDocId } = readOnly
+      ? await this.getIssuedNumber(application.id)
+      : await this.loaDocumentNumberService.assignOrGet(application.id, program.id, programCode, template.id);
 
     // 7. Extract layout settings from layoutConfig - shared with the admin
     //    preview handler, see resolveLoaLayoutConfig for why.
@@ -192,6 +199,8 @@ export class LoaDownloadService {
       }),
     );
 
+    if (readOnly) return { buffer, filename: `LOA-${docNumber}.pdf` };
+
     // 10. Record download tracking
     const now = new Date();
     await this.prisma.participantDocument.update({
@@ -209,5 +218,15 @@ export class LoaDownloadService {
     });
 
     return { buffer, filename: `LOA-${docNumber}.pdf` };
+  }
+
+  private async getIssuedNumber(applicationId: string): Promise<{ docNumber: string; existingDocId: string }> {
+    const existing = await this.loaDocumentNumberService.findExisting(applicationId);
+    if (!existing?.documentNumber) {
+      throw new ForbiddenException(
+        'Read-only support view: this participant has not opened their Invitation Letter yet, so it has no number to show.',
+      );
+    }
+    return { docNumber: existing.documentNumber, existingDocId: existing.id };
   }
 }
