@@ -35,6 +35,14 @@ const MAX_ASSIGN_ATTEMPTS = 5;
 export class LoaDocumentNumberService {
   constructor(private readonly prisma: PrismaService) {}
 
+  /** The application's LOA row, if one was ever issued. Read-only: never assigns a number. */
+  findExisting(applicationId: string): Promise<{ id: string; documentNumber: string | null } | null> {
+    return this.prisma.participantDocument.findFirst({
+      where: { applicationId, type: 'letter_of_acceptance' },
+      select: { id: true, documentNumber: true },
+    });
+  }
+
   /**
    * Returns the stable LOA document number for an application, creating the
    * ParticipantDocument row on first call. Subsequent calls return the same number.
@@ -60,10 +68,7 @@ export class LoaDocumentNumberService {
     programCode: string,
     templateId: string,
   ): Promise<AssignOrGetResult> {
-    const existing = await this.prisma.participantDocument.findFirst({
-      where: { applicationId, type: 'letter_of_acceptance' },
-      select: { id: true, documentNumber: true },
-    });
+    const existing = await this.findExisting(applicationId);
 
     if (existing?.documentNumber) {
       return { docNumber: existing.documentNumber, isNew: false, existingDocId: existing.id };

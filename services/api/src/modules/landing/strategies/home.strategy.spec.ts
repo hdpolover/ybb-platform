@@ -581,6 +581,14 @@ describe('HomeStrategy', () => {
     });
 
     describe('registration_overview.programs (MEYS 6th/7th concurrent-active-programs bug)', () => {
+        // Fixtures carry fixed 2026 windows (one closes 2026-12-05); pin the clock so
+        // "open" stays open instead of flipping once the real date passes it.
+        beforeEach(() => {
+            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval', 'queueMicrotask'] });
+            jest.setSystemTime(new Date('2026-11-01T00:00:00Z'));
+        });
+        afterEach(() => jest.useRealTimers());
+
         const category = {
             id: 'brand-meys', name: 'Middle East Youth Summit', bannerUrl: '', websiteUrl: '',
             vision: '', mission: '', metadata: {},
