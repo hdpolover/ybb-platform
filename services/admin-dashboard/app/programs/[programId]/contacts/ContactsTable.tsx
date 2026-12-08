@@ -37,13 +37,14 @@ export function ContactsTable({ contacts, hasFilters, onEdit, onUnsubscribe, onA
 
   return (
     <div className="rounded-lg border border-zinc-200 bg-white">
-      <Table className="min-w-[1000px]">
+      <Table>
         <TableHeader>
           <TableRow className="hover:bg-transparent">
-            {["Name", "Institution", "Email", "Type", "Country", "Status", "Added by", "Added"].map((h) => (
-              <TableHead key={h} className="whitespace-nowrap">{h}</TableHead>
+            {["Contact", "Email", "Type", "Country", "Status", "Added"].map((h) => (
+              // Type and Country fold into the email cell below xl: the shell's fixed 256px sidebar leaves ~700px at 1024.
+              <TableHead key={h} className={`whitespace-nowrap px-3${h === "Type" || h === "Country" ? " hidden xl:table-cell" : ""}`}>{h}</TableHead>
             ))}
-            <TableHead className="w-24"><span className="sr-only">Actions</span></TableHead>
+            <TableHead className="sticky right-0 w-20 bg-white px-3"><span className="sr-only">Actions</span></TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -52,17 +53,25 @@ export function ContactsTable({ contacts, hasFilters, onEdit, onUnsubscribe, onA
             return (
               // Rows are not clickable, so no hover tone (the base TableRow adds one).
               <TableRow key={c.id} className="hover:bg-transparent">
-                <TableCell className="min-w-[10rem] font-medium text-zinc-900">{c.name || "—"}</TableCell>
-                <TableCell className="min-w-[10rem] text-zinc-700">{c.institution ?? "—"}</TableCell>
-                <TableCell className="min-w-[15rem] break-all text-zinc-700">{c.email}</TableCell>
-                <TableCell className="capitalize text-zinc-700">{c.type ?? "—"}</TableCell>
-                <TableCell className="text-zinc-700">{c.country ?? "—"}</TableCell>
-                <TableCell>
+                <TableCell className="max-w-[10rem] px-3 xl:max-w-[14rem]">
+                  <p className="truncate font-medium text-zinc-900" title={c.name || undefined}>{c.name || "—"}</p>
+                  {c.institution && <p className="truncate text-xs text-zinc-500" title={c.institution}>{c.institution}</p>}
+                </TableCell>
+                <TableCell className="max-w-[10rem] px-3 text-zinc-700 xl:max-w-[15rem]">
+                  <p className="truncate" title={c.email}>{c.email}</p>
+                  <p className="truncate text-xs capitalize text-zinc-500 xl:hidden">{[c.type, c.country].filter(Boolean).join(" · ") || "—"}</p>
+                </TableCell>
+                <TableCell className="hidden px-3 capitalize text-zinc-700 xl:table-cell">{c.type ?? "—"}</TableCell>
+                <TableCell className="hidden px-3 text-zinc-700 xl:table-cell">{c.country ?? "—"}</TableCell>
+                <TableCell className="px-3">
                   <Badge variant={pill.variant} title={pill.hint}>{pill.label}</Badge>
                 </TableCell>
-                <TableCell className="text-zinc-500">{c.addedBy?.name ?? "—"}</TableCell>
-                <TableCell className="whitespace-nowrap text-zinc-500">{c.addedAt ? formatDate(c.addedAt) : "—"}</TableCell>
-                <TableCell>
+                <TableCell className="whitespace-nowrap px-3 text-xs text-zinc-500">
+                  <p>{c.addedAt ? formatDate(c.addedAt) : "—"}</p>
+                  {c.addedBy && <p className="max-w-[8rem] truncate" title={c.addedBy.name}>{c.addedBy.name}</p>}
+                </TableCell>
+                {/* Sticky as a safety net: actions stay reachable if the table ever outgrows its container. */}
+                <TableCell className="sticky right-0 bg-white px-3">
                   <RowActions
                     primary={[
                       { label: "Edit", icon: Pencil, onClick: () => onEdit(c) },

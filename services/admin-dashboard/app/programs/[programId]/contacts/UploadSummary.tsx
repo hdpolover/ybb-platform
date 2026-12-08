@@ -5,10 +5,10 @@ import { Download } from "lucide-react";
 import { Button } from "@/src/ui/button";
 import { SKIP_REASON_LABELS, type AddResult, type SkipReason } from "@/lib/partner-contacts-api";
 
-/** Quotes a field only when needed; a leading = + - @ is neutralised so a spreadsheet won't run it as a formula. */
-function csvField(value: string): string {
-  const safe = /^[=+\-@]/.test(value) ? `'${value}` : value;
-  return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+/** Quotes a field only when needed; a leading = + - @ tab or CR is neutralised so a spreadsheet won't run it as a formula. */
+export function csvField(value: string): string {
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
 function downloadNotAdded(results: AddResult[]) {
