@@ -118,6 +118,8 @@ export class ApiError extends Error {
   readonly errorCode?: string;
   readonly fieldErrors?: ApiFieldError[];
   readonly blockers?: PublishBlocker[];
+  /** Current audience size on an AUDIENCE_CHANGED 409. */
+  readonly count?: number;
 
   constructor(
     message: string,
@@ -125,6 +127,7 @@ export class ApiError extends Error {
     errorCode?: string,
     fieldErrors?: ApiFieldError[],
     blockers?: PublishBlocker[],
+    count?: number,
   ) {
     super(message);
     this.name = "ApiError";
@@ -132,6 +135,7 @@ export class ApiError extends Error {
     this.errorCode = errorCode;
     this.fieldErrors = fieldErrors;
     this.blockers = blockers;
+    this.count = count;
   }
 }
 
@@ -154,9 +158,11 @@ async function readErrorBody(
   errorCode?: string;
   fieldErrors?: ApiFieldError[];
   blockers?: PublishBlocker[];
+  count?: number;
 }> {
   try {
     const body = (await res.json()) as {
+      count?: unknown;
       message?: string | string[];
       error?: string;
       errorCode?: string;
@@ -166,9 +172,10 @@ async function readErrorBody(
     const errorCode = typeof body.errorCode === "string" ? body.errorCode : undefined;
     const fieldErrors = parseFieldErrors(body.errors);
     const blockers = parsePublishBlockers(body.blockers);
-    if (Array.isArray(body.message)) return { message: body.message.join(", "), errorCode, fieldErrors, blockers };
-    if (typeof body.message === "string") return { message: body.message, errorCode, fieldErrors, blockers };
-    if (typeof body.error === "string") return { message: body.error, errorCode, fieldErrors, blockers };
+    const count = typeof body.count === "number" ? body.count : undefined;
+    if (Array.isArray(body.message)) return { message: body.message.join(", "), errorCode, fieldErrors, blockers, count };
+    if (typeof body.message === "string") return { message: body.message, errorCode, fieldErrors, blockers, count };
+    if (typeof body.error === "string") return { message: body.error, errorCode, fieldErrors, blockers, count };
   } catch { /* fall through */ }
   return { message: "Something went wrong. Please try again." };
 }
@@ -199,8 +206,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   if (!res.ok) {
-    const { message, errorCode, fieldErrors, blockers } = await readErrorBody(res);
-    throw new ApiError(message, res.status, errorCode, fieldErrors, blockers);
+    const { message, errorCode, fieldErrors, blockers, count } = await readErrorBody(res);
+    throw new ApiError(message, res.status, errorCode, fieldErrors, blockers, count);
   }
   if (res.status === 204) {
     if (shouldRefreshAdminProfileForMutation(path, method)) {
@@ -5152,7 +5159,8 @@ export type ParticipantReminderStatus =
   | "scheduled"
   | "sending"
   | "sent"
-  | "cancelled";
+  | "cancelled"
+  | "failed";
 
 export type ParticipantReminderSendSummary = {
   total: number;
@@ -5164,10 +5172,10 @@ export type ParticipantReminderSendSummary = {
 export type ParticipantReminder = {
   id: string;
   programId: string;
-  /** Which audience query this targets. Only "registration_fee_unpaid" today. */
-  audience: string;
+  /** The participant-list filters the recipients are resolved from at send time. */
+  filters: ApplicationFiltersInput;
   subject: string;
-  /** Plain text with {{participant_name}} / {{program_name}} tokens. */
+  /** Rich-text HTML with {{participant_name}} / {{program_name}} tokens. */
   body: string;
   /** ISO datetime string with an explicit offset; null while still a draft. */
   scheduledAt: string | null;
@@ -5177,9 +5185,13 @@ export type ParticipantReminder = {
   cancelledAt: string | null;
   /**
    * Audience size snapshotted at dispatch. Null until then; 0 is a real
-   * outcome meaning nobody owed the fee when the send time arrived.
+   * outcome meaning nobody matched the filters when the send time arrived.
    */
   audienceCount: number | null;
+  /** The recipient count the admin confirmed when sending or scheduling. */
+  confirmedCount: number | null;
+  /** Why a `failed` email failed; null otherwise. */
+  failureReason: string | null;
   createdAt: string;
   summary: ParticipantReminderSendSummary;
 };
@@ -5189,7 +5201,7 @@ export type ParticipantReminderRecipientSend = {
   participantName: string;
   /** The address the email was actually addressed to, as of dispatch time. */
   email: string;
-  status: "pending" | "sent" | "failed";
+  status: "queued" | "pending" | "sent" | "failed" | "cancelled";
   providerMessageId: string | null;
   errorMessage: string | null;
   attemptCount: number;
@@ -5219,57 +5231,49 @@ export type ReminderAudienceMember = {
 };
 
 export type ReminderAudiencePreview = {
-  audience: string;
-  /**
-   * False only when this audience is gated on program configuration that
-   * isn't in place — registration_fee_unpaid with no active registration_fee
-   * tier is the one case today — meaning the audience is empty because
-   * nothing is owed, not because everyone has paid. Every other audience is
-   * always applicable.
-   */
-  applicable: boolean;
   /** True total; `members` is capped at `listLimit`. */
   count: number;
   listLimit: number;
   members: ReminderAudienceMember[];
-  /**
-   * Non-blocking heads-up for the create dialog, e.g. this audience overlaps
-   * an automated cron that already emails the same people. Null when there
-   * is nothing to flag.
-   */
-  overlapNote: string | null;
-  /** The draft rendered against the first real recipient, when requested. */
+  /** The draft rendered against the first real recipient (sanitised HTML body), preview route only. */
   preview: { subject: string; body: string } | null;
 };
 
 export type CreateParticipantReminderInput = {
+  filters: ApplicationFiltersInput;
   subject: string;
   body: string;
-  /** Which audience to target. Omit for the default, registration_fee_unpaid. */
-  audience?: string;
-  /** ISO datetime WITH an explicit offset. Omit to save as a draft. */
+  /** ISO datetime WITH an explicit offset. Omit both this and sendNow to save a draft. */
   scheduledAt?: string;
+  sendNow?: boolean;
+  /** The audience size the admin saw; the API answers 409 AUDIENCE_CHANGED if it moved. */
+  expectedCount?: number;
+  /** Required by the API when the audience is over 1,000. */
+  acknowledgedLargeAudience?: boolean;
 };
 
-export type UpdateParticipantReminderInput = {
-  subject?: string;
-  body?: string;
+export type UpdateParticipantReminderInput = Partial<
+  Omit<CreateParticipantReminderInput, "scheduledAt">
+> & {
   /** A datetime (re)schedules; `null` returns it to a draft. */
   scheduledAt?: string | null;
 };
 
+/** Resolves a filter set to its audience right now. Writes nothing. */
 export function getReminderAudience(
   programId: string,
-  audience?: string,
+  filters: ApplicationFiltersInput,
 ): Promise<ReminderAudiencePreview> {
-  const qs = audience ? `?audience=${encodeURIComponent(audience)}` : "";
-  return request<ReminderAudiencePreview>(`/programs/${programId}/reminders/audience${qs}`);
+  return request<ReminderAudiencePreview>(`/programs/${programId}/reminders/audience`, {
+    method: "POST",
+    body: JSON.stringify({ filters }),
+  });
 }
 
 /** Renders a draft against a real recipient. Writes nothing, sends nothing. */
 export function previewParticipantReminder(
   programId: string,
-  data: { subject: string; body: string; audience?: string },
+  data: { filters: ApplicationFiltersInput; subject: string; body: string },
 ): Promise<ReminderAudiencePreview> {
   return request<ReminderAudiencePreview>(`/programs/${programId}/reminders/preview`, {
     method: "POST",
