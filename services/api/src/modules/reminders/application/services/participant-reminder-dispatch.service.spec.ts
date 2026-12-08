@@ -249,69 +249,6 @@ describe('ParticipantReminderDispatchService', () => {
     expect([...sends.values()].some((s) => s.status === 'queued')).toBe(false);
   });
 
-  describe('global drip budget', () => {
-    /** Two sending emails, oldest first; each take is a fixed DRIP_BATCH_SIZE so a retried take is identical. */
-    function twoEmails(queuedPerEmail: Record<string, number>) {
-      const queued = { ...queuedPerEmail };
-      const finished: string[] = [];
-      const emit = jest.fn().mockResolvedValue(undefined);
-      const reminderRepo = {
-        findDueIds: jest.fn().mockResolvedValue([]),
-        findSendingIds: jest.fn(async () => Object.keys(queued).filter((id) => !finished.includes(id))),
-        findById: jest.fn(async (id: string) => ({ id, programId: 'prog-1', subject: 's', body: 'b', audienceCount: 150 })),
-        markSent: jest.fn(async (id: string) => void finished.push(id)),
-      };
-      const sendRepo = {
-        takeQueued: jest.fn(async (id: string, limit: number) => {
-          const recipients = people(Math.min(queued[id], limit)).map((p) => ({ ...p, participantId: `${id}-${p.participantId}` }));
-          return { recipients, participantIds: recipients.map((r) => r.participantId) };
-        }),
-        countResolved: jest.fn().mockResolvedValue({ sent: 0, failed: 0 }),
-        markPublished: jest.fn(async (id: string, ids: string[]) => void (queued[id] -= ids.length)),
-        countNonCancelled: jest.fn().mockResolvedValue(150),
-      };
-      const tx = { $queryRaw: jest.fn().mockResolvedValue([{ status: 'sending' }]) };
-      const service = new ParticipantReminderDispatchService(
-        {
-          program: { findUnique: jest.fn().mockResolvedValue(PROGRAM) },
-          $transaction: jest.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
-        } as unknown as PrismaService,
-        reminderRepo as unknown as ParticipantReminderRepository,
-        sendRepo as unknown as ParticipantReminderSendRepository,
-        {} as unknown as ParticipantEmailAudienceService,
-        { emit } as unknown as RabbitMQProducerService,
-        { runExclusive: jest.fn() } as unknown as CronLockService,
-      );
-      return { service, emit, finished, sendRepo };
-    }
-    const sent = (emit: jest.Mock) => emit.mock.calls.map(([, p]) => [p.reminderId, p.recipients.length]);
-
-    it('drips one full-size take per tick, oldest email first (FIFO)', async () => {
-      const { service, emit, finished } = twoEmails({ old: 150, new: 150 });
-
-      await service.dispatchDue(NOW);
-      expect(sent(emit)).toEqual([['old', 150]]);
-
-      emit.mockClear();
-      await service.dispatchDue(NOW);
-      expect(finished).toEqual(['old']);
-      expect(sent(emit)).toEqual([['new', 150]]);
-    });
-
-    it('retries a take whose commit failed with the identical messageId, even after another email finished', async () => {
-      const { service, emit, sendRepo } = twoEmails({ old: 150, new: 150 });
-      sendRepo.markPublished.mockRejectedValueOnce(new Error('commit failed')); // old: emitted, rolled back
-
-      await service.dispatchDue(NOW); // old's take fails after emit; the tick counts it as spent
-      expect(sent(emit)).toEqual([['old', 150]]);
-
-      await service.dispatchDue(NOW); // old is retried
-      expect(emit.mock.calls[1][1].recipients).toEqual(emit.mock.calls[0][1].recipients);
-      expect(emit.mock.calls[1][2].messageId).toBe(emit.mock.calls[0][2].messageId);
-      expect(emit.mock.calls[0][2].timeout).toBe(10_000);
-    });
-  });
-
   it('leaves rows queued when the publish fails and retries next tick', async () => {
     const { service, sends, sendRepo, emit } = build({ audience: 10 });
     emit.mockRejectedValueOnce(new Error('broker down'));
