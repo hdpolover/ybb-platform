@@ -21,3 +21,23 @@ describe('UpdateBrandDetailsDto.primaryColor @IsHexColor (matches CreateBrandDto
     expect(errors.some((e) => e.property === 'primaryColor')).toBe(true);
   });
 });
+
+describe('UpdateBrandDetailsDto brand URLs always carry a scheme', () => {
+  it('prefixes https:// on a bare domain so email links are absolute', async () => {
+    const dto = plainToInstance(UpdateBrandDetailsDto, {
+      websiteUrl: ' youthacademicforum.com ',
+      landingUrl: 'koreayouthsummit.com',
+    });
+    expect(await validate(dto)).toHaveLength(0);
+    expect(dto.websiteUrl).toBe('https://youthacademicforum.com');
+    expect(dto.landingUrl).toBe('https://koreayouthsummit.com');
+  });
+
+  it('keeps an explicit scheme and rejects non-http ones', async () => {
+    const ok = plainToInstance(UpdateBrandDetailsDto, { websiteUrl: 'http://example.com' });
+    expect(await validate(ok)).toHaveLength(0);
+    expect(ok.websiteUrl).toBe('http://example.com');
+    const bad = plainToInstance(UpdateBrandDetailsDto, { websiteUrl: 'ftp://example.com' });
+    expect((await validate(bad)).some((e) => e.property === 'websiteUrl')).toBe(true);
+  });
+});

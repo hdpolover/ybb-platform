@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsOptional, IsString, IsUrl, IsHexColor, MaxLength } from 'class-validator';
+import { BRAND_URL_OPTIONS, withHttpsScheme } from './brand-url';
 import { Transform } from 'class-transformer';
 
 export class UpdateBrandDetailsDto {
@@ -58,12 +59,14 @@ export class UpdateBrandDetailsDto {
 
     @ApiProperty({ required: false, example: 'https://ybbhub.com' })
     @IsOptional()
-    @IsUrl()
+    @Transform(withHttpsScheme)
+    @IsUrl(BRAND_URL_OPTIONS)
     websiteUrl?: string;
 
     @ApiProperty({ required: false, example: 'https://chinayouthsummit.com', description: 'Landing deployment URL — drives cache revalidation.' })
     @IsOptional()
-    @IsUrl()
+    @Transform(withHttpsScheme)
+    @IsUrl(BRAND_URL_OPTIONS)
     landingUrl?: string;
 
     @ApiProperty({

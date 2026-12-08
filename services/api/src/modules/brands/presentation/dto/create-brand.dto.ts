@@ -1,5 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsString, IsOptional, IsUrl, IsBoolean, IsHexColor, MaxLength } from 'class-validator';
+import { BRAND_URL_OPTIONS, withHttpsScheme } from './brand-url';
+import { Transform } from 'class-transformer';
 
 export class CreateBrandDto {
     @ApiProperty({ description: 'Name of the brand/program category', example: 'Istanbul Youth Summit' })
@@ -38,12 +40,14 @@ export class CreateBrandDto {
 
     @ApiProperty({ required: false, description: 'Brand website URL' })
     @IsOptional()
-    @IsUrl()
+    @Transform(withHttpsScheme)
+    @IsUrl(BRAND_URL_OPTIONS)
     websiteUrl?: string;
 
     @ApiProperty({ required: false, description: 'Canonical public landing deployment URL (e.g. https://chinayouthsummit.com). Used to trigger cache revalidation when brand data changes.' })
     @IsOptional()
-    @IsUrl()
+    @Transform(withHttpsScheme)
+    @IsUrl(BRAND_URL_OPTIONS)
     landingUrl?: string;
 
     // @IsHexColor delegates to validator.js, which also accepts 8-hex-digit alpha forms
