@@ -1,6 +1,6 @@
 // src/modules/reminders/application/dto/participant-reminder.dto.spec.ts
 import { ArgumentMetadata, BadRequestException, ValidationPipe } from '@nestjs/common';
-import { CreateParticipantReminderDto, UpdateParticipantReminderDto } from './participant-reminder.dto';
+import { CreateParticipantReminderDto, PreviewParticipantEmailDto, UpdateParticipantReminderDto } from './participant-reminder.dto';
 
 // The app's global pipe options; a nested DTO field without a decorator 400s every request.
 const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
@@ -33,5 +33,13 @@ describe('participant email DTOs through the global ValidationPipe', () => {
   it('update accepts a partial body and rejects a bad nested filter', async () => {
     await expect(pipe.transform({ subject: 'x' }, meta(UpdateParticipantReminderDto))).resolves.toBeDefined();
     await expect(pipe.transform({ filters: { status: 'bogus' } }, meta(UpdateParticipantReminderDto))).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('the preview DTO takes only subject, body and filters (send flags are rejected, not ignored)', async () => {
+    const preview = (body: unknown) => pipe.transform(body, meta(PreviewParticipantEmailDto));
+    await expect(preview(valid)).resolves.toBeDefined();
+    await expect(preview({ ...valid, sendNow: true })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(preview({ ...valid, expectedCount: 3 })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(preview({ ...valid, subject: undefined })).rejects.toBeInstanceOf(BadRequestException);
   });
 });

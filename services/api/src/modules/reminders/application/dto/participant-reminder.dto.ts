@@ -37,12 +37,15 @@ export class ReminderAudienceRequestDto {
   @IsObject() @ValidateNested() @Type(() => ParticipantEmailFiltersDto) filters: ParticipantEmailFiltersDto;
 }
 
-export class CreateParticipantReminderDto extends ReminderAudienceRequestDto {
+/** Body of POST :programId/reminders/preview: just what is needed to render it. */
+export class PreviewParticipantEmailDto extends ReminderAudienceRequestDto {
   @IsString() @MinLength(1) @MaxLength(255) subject: string;
 
   /** Sanitised HTML. Tokens: {{participant_name}}, {{program_name}}, {{payments_url}}. */
   @IsString() @MinLength(1) @MaxLength(MAX_EMAIL_BODY_LENGTH) body: string;
+}
 
+export class CreateParticipantReminderDto extends PreviewParticipantEmailDto {
   /** Omit (and omit sendNow) to save as a draft. Needs expectedCount. */
   @IsOptional()
   @Matches(ISO_DATETIME_WITH_OFFSET, { message: OFFSET_REQUIRED_MESSAGE })

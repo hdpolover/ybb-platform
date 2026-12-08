@@ -119,8 +119,8 @@ describe('ParticipantRemindersController permissions: writes need participants:w
     await expect(guard.canActivate(context(handler))).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  it.each(reads)('%s: passes with participants:read, participants:write or program:write', async (_n, handler) => {
-    for (const permission of ['participants:read', 'participants:write', 'program:write']) {
+  it.each(reads)('%s: passes with participants:read, participants:write, applications:read or program:write', async (_n, handler) => {
+    for (const permission of ['participants:read', 'participants:write', 'applications:read', 'program:write']) {
       prismaRead.admin.findUnique.mockResolvedValue(withRole([permission]));
       await expect(guard.canActivate(context(handler))).resolves.toBe(true);
     }

@@ -24,6 +24,7 @@ const row = (overrides: Record<string, unknown> = {}) => ({
   confirmedCount: 2,
   failureReason: null,
   createdAt: new Date(),
+  updatedAt: new Date('2026-12-01T00:00:00Z'),
   ...overrides,
 });
 
@@ -150,16 +151,9 @@ describe('ParticipantReminderService', () => {
         service.create('prog-1', { ...base, sendNow: true, expectedCount: 1500 }, 'a'),
       ).rejects.toBeInstanceOf(BadRequestException);
       await service.create('prog-1', { ...base, sendNow: true, expectedCount: 1500, acknowledgedLargeAudience: true }, 'a');
-      expect(create).toHaveBeenCalledTimes(1);
-    });
-
-    it('does not ask for acknowledgement at exactly 1000', async () => {
-      const { service, count, create } = build();
-      count.mockResolvedValue(1000);
-
+      count.mockResolvedValue(1000); // exactly the threshold needs no acknowledgement
       await service.create('prog-1', { ...base, sendNow: true, expectedCount: 1000 }, 'a');
-
-      expect(create).toHaveBeenCalled();
+      expect(create).toHaveBeenCalledTimes(2);
     });
 
     it('400s an audience over 20,000 even when acknowledged', async () => {
@@ -220,12 +214,11 @@ describe('ParticipantReminderService', () => {
 
       await service.update('prog-1', 'rem-1', { scheduledAt: null });
 
-      expect(updateIfEditable).toHaveBeenCalledWith('rem-1', {
-        status: 'draft',
-        scheduledAt: null,
-        confirmedCount: null,
-        failureReason: null,
-      });
+      expect(updateIfEditable).toHaveBeenCalledWith(
+        'rem-1',
+        { status: 'draft', scheduledAt: null, confirmedCount: null, failureReason: null },
+        expect.any(Date),
+      );
     });
 
     it('keeps a scheduled email scheduled when only subject/body change', async () => {
@@ -233,7 +226,7 @@ describe('ParticipantReminderService', () => {
 
       await service.update('prog-1', 'rem-1', { subject: 'New', body: '<p>x</p><script>y</script>' });
 
-      expect(updateIfEditable).toHaveBeenCalledWith('rem-1', { subject: 'New', body: '<p>x</p>' });
+      expect(updateIfEditable).toHaveBeenCalledWith('rem-1', { subject: 'New', body: '<p>x</p>' }, expect.any(Date));
     });
 
     it('editing filters on a scheduled email drops it back to draft', async () => {
@@ -241,13 +234,11 @@ describe('ParticipantReminderService', () => {
 
       await service.update('prog-1', 'rem-1', { filters: { country: 'ID' } });
 
-      expect(updateIfEditable).toHaveBeenCalledWith('rem-1', {
-        filters: { country: 'ID' },
-        status: 'draft',
-        scheduledAt: null,
-        confirmedCount: null,
-        failureReason: null,
-      });
+      expect(updateIfEditable).toHaveBeenCalledWith(
+        'rem-1',
+        { filters: { country: 'ID' }, status: 'draft', scheduledAt: null, confirmedCount: null, failureReason: null },
+        expect.any(Date),
+      );
       expect(count).not.toHaveBeenCalled();
     });
 
@@ -265,6 +256,7 @@ describe('ParticipantReminderService', () => {
       expect(updateIfEditable).toHaveBeenCalledWith(
         'rem-1',
         expect.objectContaining({ status: 'scheduled', confirmedCount: 3, scheduledAt: new Date(FUTURE) }),
+        expect.any(Date),
       );
     });
 
@@ -277,7 +269,17 @@ describe('ParticipantReminderService', () => {
       expect(updateIfEditable).toHaveBeenCalledWith(
         'rem-1',
         expect.objectContaining({ status: 'scheduled', confirmedCount: 2, failureReason: null }),
+        expect.any(Date),
       );
+    });
+
+    it('writes only against the updatedAt it read, and 409s when another admin saved first', async () => {
+      const { service, updateIfEditable } = build();
+      await service.update('prog-1', 'rem-1', { subject: 'New' });
+      expect(updateIfEditable).toHaveBeenCalledWith('rem-1', expect.anything(), new Date('2026-12-01T00:00:00Z'));
+
+      updateIfEditable.mockResolvedValue(null); // the guarded UPDATE matched nothing
+      await expect(service.update('prog-1', 'rem-1', { filters: { country: 'ID' } })).rejects.toBeInstanceOf(ConflictException);
     });
 
     it('rescheduling without expectedCount is a 400', async () => {

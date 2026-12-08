@@ -23,6 +23,7 @@ import { AdminPermissionGuard, RequiresProgramPermission } from '@shared/guards/
 import { ParticipantReminderService } from '../application/services/participant-reminder.service';
 import {
   CreateParticipantReminderDto,
+  PreviewParticipantEmailDto,
   ReminderAudienceRequestDto,
   UpdateParticipantReminderDto,
 } from '../application/dto/participant-reminder.dto';
@@ -38,9 +39,9 @@ import {
 // Mirrored by programWritePermissions.reminders in
 // services/admin-dashboard/lib/admin-access.ts; keep the two in step.
 const REMINDER_WRITE_PERMISSIONS = ['participants:write', 'program:write'];
-// Reads (audience, preview, list, get) expose applicant names and emails, so they sit behind the
-// participant-list read permissions rather than being open to any in-scope admin.
-const PARTICIPANT_EMAIL_READ_PERMISSIONS = ['participants:read', ...REMINDER_WRITE_PERMISSIONS];
+// Reads (audience, preview, list, get) expose applicant names and emails. Mirrors the dashboard's
+// menuPermissionRules.participants in services/admin-dashboard/lib/admin-access.ts; keep in step.
+const PARTICIPANT_EMAIL_READ_PERMISSIONS = ['participants:read', 'participants:write', 'applications:read', 'program:write'];
 
 @ApiTags('Participant Reminders')
 @Controller('programs')
@@ -76,7 +77,7 @@ export class ParticipantRemindersController {
   })
   async previewMessage(
     @Param('programId') programId: string,
-    @Body() dto: CreateParticipantReminderDto,
+    @Body() dto: PreviewParticipantEmailDto,
   ) {
     return this.reminderService.previewMessage(programId, dto.subject, dto.body, dto.filters);
   }

@@ -95,6 +95,17 @@ describe('ParticipantReminderRepository', () => {
     });
   });
 
+  describe('updateIfEditable optimistic guard', () => {
+    it('adds the read updatedAt to the where clause when given', async () => {
+      const seen = new Date('2026-12-01T00:00:00Z');
+      await repo.updateIfEditable('rem-1', { subject: 'x' }, seen);
+
+      expect(updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ id: 'rem-1', updatedAt: seen }) }),
+      );
+    });
+  });
+
   describe('markSent', () => {
     it('closes out only a reminder currently in `sending`', async () => {
       await repo.markSent('rem-1', 0);

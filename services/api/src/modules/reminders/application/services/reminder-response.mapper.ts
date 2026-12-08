@@ -7,6 +7,7 @@ import {
 export type ReminderRow = Omit<ParticipantReminderResponseDto, 'summary' | 'status' | 'filters'> & {
   status: string;
   filters: unknown;
+  updatedAt: Date;
 };
 
 export const EMPTY_SUMMARY: ParticipantReminderSendSummaryDto = {

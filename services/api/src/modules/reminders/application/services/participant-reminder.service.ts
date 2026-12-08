@@ -184,16 +184,20 @@ export class ParticipantReminderService {
       dto,
     );
 
-    const updated = await this.reminderRepo.updateIfEditable(reminderId, {
-      ...(dto.filters !== undefined ? { filters: dto.filters } : {}),
-      ...(dto.subject !== undefined ? { subject: dto.subject } : {}),
-      ...(dto.body !== undefined ? { body: sanitizeReminderBody(dto.body) } : {}),
-      ...schedule,
-    });
+    const updated = await this.reminderRepo.updateIfEditable(
+      reminderId,
+      {
+        ...(dto.filters !== undefined ? { filters: dto.filters } : {}),
+        ...(dto.subject !== undefined ? { subject: dto.subject } : {}),
+        ...(dto.body !== undefined ? { body: sanitizeReminderBody(dto.body) } : {}),
+        ...schedule,
+      },
+      existing.updatedAt,
+    );
 
     if (!updated) {
-      // The dispatcher claimed it between the read above and this write.
-      throw new ConflictException('This email is already sending and can no longer be edited.');
+      // The dispatcher claimed it, or another admin saved, between the read above and this write.
+      throw new ConflictException('This email changed while you were editing it. Reload it and try again.');
     }
 
     const summaries = await this.summariesFor([reminderId]);

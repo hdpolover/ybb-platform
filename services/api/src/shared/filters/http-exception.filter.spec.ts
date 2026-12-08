@@ -154,8 +154,13 @@ describe('HttpExceptionFilter', () => {
     filter.catch(new ConflictException({ code: 'AUDIENCE_CHANGED', count: 7, message: 'Changed.' }), host);
 
     expect(statusMock).toHaveBeenCalledWith(409);
-    const [body] = jsonMock.mock.calls[0];
-    expect(body).toEqual(expect.objectContaining({ errorCode: 'AUDIENCE_CHANGED', count: 7 }));
+    expect(jsonMock.mock.calls[0][0]).toEqual({
+      statusCode: 409,
+      message: 'Changed.',
+      path: '/v1/programs/prog-1/reminders',
+      errorCode: 'AUDIENCE_CHANGED',
+      count: 7,
+    });
   });
 
   it('does not forward a non-array blockers value, and does not break the response', () => {

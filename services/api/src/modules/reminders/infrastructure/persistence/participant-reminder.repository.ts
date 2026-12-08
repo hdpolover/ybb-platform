@@ -77,11 +77,17 @@ export class ParticipantReminderRepository {
    * Guarded update: only a draft or still-scheduled reminder is editable, so a
    * PUT that races the dispatcher cannot rewrite the subject of a message
    * already going out. Returns null when nothing matched, which the caller
-   * turns into a 409 rather than a silent no-op.
+   * turns into a 409 rather than a silent no-op. `expectedUpdatedAt` is the
+   * row version the caller read: a concurrent edit bumps it, so the loser matches
+   * nothing instead of overwriting a confirmation computed on other filters.
    */
-  async updateIfEditable(id: string, data: UpdateReminderData) {
+  async updateIfEditable(id: string, data: UpdateReminderData, expectedUpdatedAt?: Date) {
     const result = await this.prisma.participantReminder.updateMany({
-      where: { id, status: { in: [...REMINDER_EDITABLE_STATUSES] } },
+      where: {
+        id,
+        status: { in: [...REMINDER_EDITABLE_STATUSES] },
+        ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {}),
+      },
       data: toPrismaData(data),
     });
     if (result.count === 0) return null;
