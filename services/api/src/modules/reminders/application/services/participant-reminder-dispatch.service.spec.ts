@@ -6,6 +6,7 @@ import { ParticipantEmailAudienceService } from './participant-email-audience.se
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
 import { RabbitMQProducerService } from '@shared/infrastructure/rabbitmq/rabbitmq-producer.service';
 import { CronLockService } from '@shared/infrastructure/database/cron-lock.service';
+import { buildBatchMessageId } from './participant-reminder-dispatch.service';
 import { SUPPORT_EMAIL } from '../../../../common/constants';
 
 type Status = 'scheduled' | 'sending' | 'sent' | 'failed' | 'cancelled';
@@ -38,6 +39,7 @@ interface Opts {
   filters?: object;
   program?: Partial<typeof PROGRAM>;
   brandSupport?: string | null;
+  /** several sending emails at once (budget tests): queued rows per email */
 }
 
 /** In-memory stand-ins for the two repositories so a multi-tick run behaves like the real thing. */
@@ -62,6 +64,7 @@ function build(opts: Opts = {}) {
     claimForSending: jest.fn(async () => {
       if (row.status !== 'scheduled') return null;
       row.status = 'sending';
+      row.audienceCount = null;
       return row;
     }),
     markFailed: jest.fn(async (_id: string, reason: string) => {
@@ -76,8 +79,12 @@ function build(opts: Opts = {}) {
     }),
   };
   const sendRepo = {
-    insertQueued: jest.fn(async (_id: string, _p: string, rs: ReturnType<typeof people>) => {
+    // mirrors the real transaction: drop stale queued rows, insert, set audienceCount (or throw if no longer sending)
+    queueAudience: jest.fn(async (_id: string, _p: string, rs: ReturnType<typeof people>) => {
+      if (row.status !== 'sending') throw new Error('Email is no longer sending');
+      sends.forEach((s, key) => s.status === 'queued' && sends.delete(key));
       rs.forEach((r) => sends.set(r.participantId, { id: r.participantId, status: 'queued', recipient: r }));
+      row.audienceCount = rs.length;
     }),
     takeQueued: jest.fn(async (_id: string, limit: number) =>
       row.status !== 'sending'
@@ -104,8 +111,15 @@ function build(opts: Opts = {}) {
     },
   };
 
+  const programFindUnique = jest.fn().mockResolvedValue(program);
+  const tx = { $queryRaw: jest.fn(async () => [{ status: row.status }]) };
+  const prisma = {
+    program: { findUnique: programFindUnique },
+    $transaction: jest.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
+  };
+
   const service = new ParticipantReminderDispatchService(
-    { program: { findUnique: jest.fn().mockResolvedValue(program) } } as unknown as PrismaService,
+    prisma as unknown as PrismaService,
     reminderRepo as unknown as ParticipantReminderRepository,
     sendRepo as unknown as ParticipantReminderSendRepository,
     { findRecipients } as unknown as ParticipantEmailAudienceService,
@@ -113,7 +127,7 @@ function build(opts: Opts = {}) {
     { runExclusive: jest.fn((_n: string, fn: () => Promise<void>) => fn()) } as unknown as CronLockService,
   );
 
-  return { service, row, sends, reminderRepo, sendRepo, findRecipients, emit };
+  return { service, row, sends, reminderRepo, sendRepo, findRecipients, emit, programFindUnique, tx };
 }
 
 const NOW = new Date('2026-12-10T00:00:00Z');
@@ -147,6 +161,126 @@ describe('ParticipantReminderDispatchService', () => {
     const [first, second] = emit.mock.calls.map(([, payload]) => payload.recipients);
     expect(first).toHaveLength(200);
     expect(second).toEqual(first);
+    expect(emit.mock.calls[1][2].messageId).toBe(emit.mock.calls[0][2].messageId);
+  });
+
+  it('gives a republished batch the same messageId even when names, reply-to or brand text changed', async () => {
+    const { service, sendRepo, emit, programFindUnique } = build({ audience: 5 });
+    sendRepo.markPublished.mockRejectedValueOnce(new Error('db blip'));
+
+    await service.dispatchDue(NOW);
+    programFindUnique.mockResolvedValue({
+      ...PROGRAM,
+      name: 'Renamed Summit',
+      contactEmail: 'other@example.com',
+      brand: { ...PROGRAM.brand, settings: { supportEmail: 'new@example.com' } },
+    });
+    sendRepo.takeQueued.mockImplementationOnce(async () =>
+      people(5).map((p) => ({ ...p, fullName: 'Changed Name' })),
+    );
+    await service.dispatchDue(NOW);
+
+    expect(emit.mock.calls[1][1].replyTo).toBe('new@example.com');
+    expect(emit.mock.calls[1][2].messageId).toBe(emit.mock.calls[0][2].messageId);
+    expect(buildBatchMessageId('rem-1', ['a', 'b'])).not.toBe(buildBatchMessageId('rem-1', ['b', 'a']));
+  });
+
+  it('fails a sending email that has no rows and no audienceCount instead of marking it sent', async () => {
+    const { service, row, emit } = build();
+    row.status = 'sending';
+
+    await service.dispatchDue(NOW);
+
+    expect(row.status).toBe('failed');
+    expect(row.failureReason).toBe('Could not prepare the recipients, please reschedule');
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('after a failed claim, rescheduling with a different audience publishes only the new recipients', async () => {
+    const { service, row, sends, sendRepo, findRecipients, emit } = build({ audience: 3 });
+    sendRepo.queueAudience.mockImplementationOnce(async (_id, _p, rs) => {
+      // the real call is one transaction, so a failing chunk leaves nothing behind
+      expect(rs).toHaveLength(3);
+      throw new Error('chunk 2 failed');
+    });
+    await service.dispatchDue(NOW);
+    expect(row.status).toBe('failed');
+    expect(sends.size).toBe(0);
+
+    row.status = 'scheduled';
+    findRecipients.mockResolvedValue(people(2).map((p) => ({ ...p, participantId: `new-${p.participantId}` })));
+    await service.dispatchDue(NOW);
+
+    expect(emit.mock.calls[0][1].recipients.map((r: { participantId: string }) => r.participantId)).toEqual([
+      'new-p-0',
+      'new-p-1',
+    ]);
+  });
+
+  it('publishes nothing when the email is cancelled before the drip takes its lock', async () => {
+    const { service, row, tx, emit, sendRepo } = build({ audience: 5 });
+    await service.dispatchDue(NOW);
+    emit.mockClear();
+    row.status = 'cancelled';
+    tx.$queryRaw.mockResolvedValue([{ status: 'cancelled' }]);
+
+    await service.dispatchDue(NOW);
+
+    expect(emit).not.toHaveBeenCalled();
+    expect(sendRepo.markPublished).toHaveBeenCalledTimes(1); // only the first tick's
+  });
+
+  it('fails a sending email whose program is gone instead of throwing every tick', async () => {
+    const { service, row, programFindUnique } = build({ audience: 250 });
+    await service.dispatchDue(NOW); // claim (program exists)
+    programFindUnique.mockResolvedValue(null);
+
+    await service.dispatchDue(NOW);
+
+    expect(row.status).toBe('failed');
+    expect(row.failureReason).toBe('Program not found');
+  });
+
+  it('shares one 200-recipient budget per tick across sending emails, oldest first', async () => {
+    const queued: Record<string, number> = { old: 150, new: 150 };
+    const finished: string[] = [];
+    const emit = jest.fn().mockResolvedValue(undefined);
+    const reminderRepo = {
+      findDueIds: jest.fn().mockResolvedValue([]),
+      findSendingIds: jest.fn().mockResolvedValue(['old', 'new']),
+      findById: jest.fn(async (id: string) => ({
+        id, programId: 'prog-1', subject: 's', body: 'b', audienceCount: 150,
+      })),
+      markSent: jest.fn(async (id: string) => void finished.push(id)),
+    };
+    const sendRepo = {
+      takeQueued: jest.fn(async (id: string, limit: number) => {
+        const n = Math.min(queued[id], limit);
+        return people(n).map((p) => ({ ...p, participantId: `${id}-${p.participantId}` }));
+      }),
+      markPublished: jest.fn(async (id: string, ids: string[]) => void (queued[id] -= ids.length)),
+      countNonCancelled: jest.fn().mockResolvedValue(150),
+    };
+    const tx = { $queryRaw: jest.fn().mockResolvedValue([{ status: 'sending' }]) };
+    const service = new ParticipantReminderDispatchService(
+      {
+        program: { findUnique: jest.fn().mockResolvedValue(PROGRAM) },
+        $transaction: jest.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
+      } as unknown as PrismaService,
+      reminderRepo as unknown as ParticipantReminderRepository,
+      sendRepo as unknown as ParticipantReminderSendRepository,
+      {} as unknown as ParticipantEmailAudienceService,
+      { emit } as unknown as RabbitMQProducerService,
+      { runExclusive: jest.fn() } as unknown as CronLockService,
+    );
+
+    await service.dispatchDue(NOW);
+    expect(emit.mock.calls.map(([, p]) => [p.reminderId, p.recipients.length])).toEqual([['old', 150], ['new', 50]]);
+
+    emit.mockClear();
+    await service.dispatchDue(NOW);
+    expect(finished).toEqual(['old']);
+    expect(emit.mock.calls.map(([, p]) => [p.reminderId, p.recipients.length])).toEqual([['new', 100]]);
   });
 
   it('leaves rows queued when the publish fails and retries next tick', async () => {
@@ -169,7 +303,7 @@ describe('ParticipantReminderDispatchService', () => {
 
     expect(row.status).toBe('failed');
     expect(row.failureReason).toBe('Audience of 20001 is over the 20000 limit');
-    expect(sendRepo.insertQueued).not.toHaveBeenCalled();
+    expect(sendRepo.queueAudience).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
   });
 
@@ -212,7 +346,7 @@ describe('ParticipantReminderDispatchService', () => {
 
   it('closes a claimed email as failed when queuing the rows throws', async () => {
     const { service, row, sendRepo } = build({ audience: 5 });
-    sendRepo.insertQueued.mockRejectedValueOnce(new Error('db down'));
+    sendRepo.queueAudience.mockRejectedValueOnce(new Error('db down'));
 
     await service.dispatchDue(NOW);
 

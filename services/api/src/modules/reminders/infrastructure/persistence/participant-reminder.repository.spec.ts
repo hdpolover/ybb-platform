@@ -25,7 +25,7 @@ describe('ParticipantReminderRepository', () => {
 
       expect(updateMany).toHaveBeenCalledWith({
         where: { id: 'rem-1', status: 'scheduled' },
-        data: { status: 'sending', dispatchedAt: expect.any(Date) },
+        data: { status: 'sending', dispatchedAt: expect.any(Date), audienceCount: null, failureReason: null },
       });
     });
 

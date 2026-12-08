@@ -1,6 +1,8 @@
 // src/modules/reminders/infrastructure/persistence/participant-reminder-send.repository.ts
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
+import { PrismaReadService } from '@shared/infrastructure/prisma/prisma-read.service';
 import { readPersonalDataField } from '@modules/portal/application/services/loa-render-data.service';
 import { ParticipantReminderRecipient } from '../../../../common/types/events';
 import {
@@ -11,6 +13,7 @@ import {
 
 // Rows per createMany: 5 columns x 5000 stays well under Postgres' 65535 bind limit.
 const INSERT_CHUNK_SIZE = 5000;
+const QUEUE_TX_TIMEOUT_MS = 60_000;
 
 export interface RecordReminderSendResultInput {
   reminderId: string;
@@ -21,35 +24,53 @@ export interface RecordReminderSendResultInput {
 
 @Injectable()
 export class ParticipantReminderSendRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly readPrisma: PrismaReadService,
+  ) {}
 
   /**
-   * Writes one `queued` row per recipient at claim time. The drip releases
-   * them in batches (takeQueued → publish → markPublished), so the rows are the
-   * durable to-do list: a crash loses nothing and the next tick resumes it.
+   * Claim-time write, ONE transaction: drop leftover `queued` rows from any older
+   * failed claim, insert every recipient as `queued`, and set the email's
+   * audienceCount. audienceCount is what tells the drip that queuing finished;
+   * the write is guarded on `sending`, so an email cancelled meanwhile matches
+   * nothing, we throw, and everything rolls back. A crash or a failing chunk
+   * therefore leaves no stale rows that a rescheduled email could publish.
    *
-   * `skipDuplicates` against the (reminder_id, participant_id) unique index:
-   * the status claim already guarantees this runs once per email. Chunked so a
-   * 20k audience stays under Postgres' bind-parameter limit.
+   * `skipDuplicates` against the (reminder_id, participant_id) unique index.
+   * Chunked so a 20k audience stays under Postgres' bind-parameter limit.
    */
-  async insertQueued(
+  async queueAudience(
     reminderId: string,
     programId: string,
     recipients: ParticipantReminderRecipient[],
   ): Promise<void> {
-    for (let i = 0; i < recipients.length; i += INSERT_CHUNK_SIZE) {
-      await this.prisma.participantReminderSend.createMany({
-        data: recipients.slice(i, i + INSERT_CHUNK_SIZE).map((recipient) => ({
-          reminderId,
-          programId,
-          participantId: recipient.participantId,
-          userId: recipient.userId,
-          email: recipient.email,
-          status: REMINDER_SEND_STATUS.QUEUED,
-        })),
-        skipDuplicates: true,
-      });
-    }
+    await this.prisma.$transaction(
+      async (tx) => {
+        await tx.participantReminderSend.deleteMany({
+          where: { reminderId, status: REMINDER_SEND_STATUS.QUEUED },
+        });
+        for (let i = 0; i < recipients.length; i += INSERT_CHUNK_SIZE) {
+          await tx.participantReminderSend.createMany({
+            data: recipients.slice(i, i + INSERT_CHUNK_SIZE).map((recipient) => ({
+              reminderId,
+              programId,
+              participantId: recipient.participantId,
+              userId: recipient.userId,
+              email: recipient.email,
+              status: REMINDER_SEND_STATUS.QUEUED,
+            })),
+            skipDuplicates: true,
+          });
+        }
+        const marked = await tx.participantReminder.updateMany({
+          where: { id: reminderId, status: REMINDER_STATUS.SENDING },
+          data: { audienceCount: recipients.length },
+        });
+        if (marked.count === 0) throw new Error('Email is no longer sending');
+      },
+      { timeout: QUEUE_TX_TIMEOUT_MS },
+    );
   }
 
   /**
@@ -57,8 +78,12 @@ export class ParticipantReminderSendRepository {
    * (crash before markPublished) is the same rows. Only for an email still
    * `sending`: a cancelled email's rows are never handed out.
    */
-  async takeQueued(reminderId: string, limit: number): Promise<ParticipantReminderRecipient[]> {
-    const rows = await this.prisma.participantReminderSend.findMany({
+  async takeQueued(
+    reminderId: string,
+    limit: number,
+    db: Prisma.TransactionClient = this.prisma,
+  ): Promise<ParticipantReminderRecipient[]> {
+    const rows = await db.participantReminderSend.findMany({
       where: {
         reminderId,
         status: REMINDER_SEND_STATUS.QUEUED,
@@ -71,7 +96,7 @@ export class ParticipantReminderSendRepository {
     if (rows.length === 0) return [];
 
     // Send rows hold no name; resolve it the way the audience does (personal_data first).
-    const applications = await this.prisma.participantApplication.findMany({
+    const applications = await this.readPrisma.participantApplication.findMany({
       where: {
         programId: rows[0].programId,
         deletedAt: null,
@@ -95,8 +120,12 @@ export class ParticipantReminderSendRepository {
   }
 
   /** queued → pending once the batch is on the broker; guarded so a cancelled row stays cancelled. */
-  async markPublished(reminderId: string, participantIds: string[]): Promise<void> {
-    await this.prisma.participantReminderSend.updateMany({
+  async markPublished(
+    reminderId: string,
+    participantIds: string[],
+    db: Prisma.TransactionClient = this.prisma,
+  ): Promise<void> {
+    await db.participantReminderSend.updateMany({
       where: { reminderId, participantId: { in: participantIds }, status: REMINDER_SEND_STATUS.QUEUED },
       data: { status: REMINDER_SEND_STATUS.PENDING },
     });
@@ -111,15 +140,16 @@ export class ParticipantReminderSendRepository {
   }
 
   /** What the finished email reports as its audience: everyone who was not cancelled. */
-  async countNonCancelled(reminderId: string): Promise<number> {
-    return this.prisma.participantReminderSend.count({
+  async countNonCancelled(reminderId: string, db: Prisma.TransactionClient = this.prisma): Promise<number> {
+    return db.participantReminderSend.count({
       where: { reminderId, status: { not: REMINDER_SEND_STATUS.CANCELLED } },
     });
   }
 
   /**
-   * Applies one reported outcome, only to a `pending` row: a late result must
-   * never flip a cancelled or still-queued row to sent. `updateMany` (not
+   * Applies one reported outcome, only to a `queued` or `pending` row (a result
+   * can beat markPublished after a crash-republish): a late result must never
+   * flip a cancelled, sent or failed row. `updateMany` (not
    * `update`) so a result for a participant with no pending row — a lost pending write, or a row deleted
    * with its reminder — is a silent no-op rather than a thrown P2025 that would
    * abort the rest of the reminder's results.
@@ -131,7 +161,7 @@ export class ParticipantReminderSendRepository {
       where: {
         reminderId: input.reminderId,
         participantId: input.participantId,
-        status: REMINDER_SEND_STATUS.PENDING,
+        status: { in: [REMINDER_SEND_STATUS.QUEUED, REMINDER_SEND_STATUS.PENDING] },
       },
       data: {
         status: succeeded ? REMINDER_SEND_STATUS.SENT : REMINDER_SEND_STATUS.FAILED,

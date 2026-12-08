@@ -65,8 +65,8 @@ export class ParticipantReminderRepository {
     return { rows, total };
   }
 
-  async findById(id: string) {
-    return this.prisma.participantReminder.findUnique({ where: { id } });
+  async findById(id: string, db: Prisma.TransactionClient = this.prisma) {
+    return db.participantReminder.findUnique({ where: { id } });
   }
 
   async create(data: CreateReminderData) {
@@ -138,7 +138,13 @@ export class ParticipantReminderRepository {
   async claimForSending(id: string) {
     const result = await this.prisma.participantReminder.updateMany({
       where: { id, status: REMINDER_STATUS.SCHEDULED },
-      data: { status: REMINDER_STATUS.SENDING, dispatchedAt: new Date() },
+      // A re-claim after a failed attempt starts clean: audienceCount null means "queuing never completed".
+      data: {
+        status: REMINDER_STATUS.SENDING,
+        dispatchedAt: new Date(),
+        audienceCount: null,
+        failureReason: null,
+      },
     });
     if (result.count === 0) return null;
     return this.findById(id);
@@ -159,8 +165,8 @@ export class ParticipantReminderRepository {
    * A claim-time rule rejected the send (cap, growth hold, FF embargo). Guarded
    * on `sending` so it cannot overwrite a cancel. `updateMany` so updatedAt moves.
    */
-  async markFailed(id: string, reason: string) {
-    await this.prisma.participantReminder.updateMany({
+  async markFailed(id: string, reason: string, db: Prisma.TransactionClient = this.prisma) {
+    await db.participantReminder.updateMany({
       where: { id, status: REMINDER_STATUS.SENDING },
       data: { status: REMINDER_STATUS.FAILED, failureReason: reason },
     });
@@ -172,8 +178,8 @@ export class ParticipantReminderRepository {
    * `audienceCount` is recorded even when it is 0 — an empty audience is a real
    * outcome and must not read as "never dispatched".
    */
-  async markSent(id: string, audienceCount: number) {
-    await this.prisma.participantReminder.updateMany({
+  async markSent(id: string, audienceCount: number, db: Prisma.TransactionClient = this.prisma) {
+    await db.participantReminder.updateMany({
       where: { id, status: REMINDER_STATUS.SENDING },
       data: { status: REMINDER_STATUS.SENT, sentAt: new Date(), audienceCount },
     });

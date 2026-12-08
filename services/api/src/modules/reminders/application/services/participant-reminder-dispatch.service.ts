@@ -1,4 +1,5 @@
 // src/modules/reminders/application/services/participant-reminder-dispatch.service.ts
+import { createHash } from 'crypto';
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
@@ -10,7 +11,7 @@ import { SUPPORT_EMAIL } from '../../../../common/constants';
 import { ParticipantReminderDispatchPayload } from '../../../../common/types/events';
 import { ParticipantReminderRepository } from '../../infrastructure/persistence/participant-reminder.repository';
 import { ParticipantReminderSendRepository } from '../../infrastructure/persistence/participant-reminder-send.repository';
-import { DRIP_BATCH_SIZE } from '../../reminder.constants';
+import { DRIP_BATCH_SIZE, REMINDER_STATUS } from '../../reminder.constants';
 import { ParticipantEmailAudienceService } from './participant-email-audience.service';
 import { assertFundingFilterAllowed } from './funding-embargo';
 import { evaluateClaimRules } from './reminder-claim-rules';
@@ -33,6 +34,20 @@ const PROGRAM_SELECT = {
   },
 } as const;
 
+const DRIP_TX_TIMEOUT_MS = 30_000;
+const PREPARE_FAILED = 'Could not prepare the recipients, please reschedule';
+
+/**
+ * Stable identity of one drip batch: the same reminder and the same people in
+ * the same order, nothing else. services/notification dedupes on the AMQP
+ * messageId, so a republished batch (crash before markPublished) is recognised
+ * even if the name, reply-to or brand text changed in between.
+ */
+export function buildBatchMessageId(reminderId: string, participantIds: string[]): string {
+  const digest = createHash('sha256').update(participantIds.join(',')).digest('hex');
+  return `participant-reminder:${reminderId}:${digest}`;
+}
+
 /**
  * Sends participant emails that an admin scheduled. Each minute, under one
  * cron lock, a tick does two things in order.
@@ -42,15 +57,19 @@ const PROGRAM_SELECT = {
  *    dispatchers exactly one wins. The winner resolves the audience and checks
  *    the rules (FF embargo, 20000 cap, growth hold since confirmedCount). A
  *    rule failure ends the email as `failed` with the reason (scheduled →
- *    sending → failed in one step); otherwise one `queued` send row per
- *    recipient is written and the email stays `sending`. An empty audience goes
- *    straight to `sent` with 0.
- * 2. Drip. Every `sending` email releases one batch of at most DRIP_BATCH_SIZE
- *    queued rows: publish, then flip those rows queued → pending. Crash between
- *    the two and the next tick republishes the same batch (notification dedupes
- *    on the payload); a failed publish leaves the rows queued for the next tick.
- *    When no queued rows are left the email becomes `sent` with the count of
- *    non-cancelled rows. Cancelling a `sending` email cancels the remaining
+ *    sending → failed in one step). Otherwise ONE transaction writes a `queued`
+ *    send row per recipient and sets audienceCount (see queueAudience); the
+ *    email stays `sending`. An empty audience goes straight to `sent` with 0.
+ * 2. Drip. At most DRIP_BATCH_SIZE recipients are published per tick across ALL
+ *    sending emails, oldest first, so a bulk send cannot hold up another email.
+ *    Per email the batch runs in a transaction that locks the reminder row and
+ *    proceeds only if it is still `sending` (a cancel waits for the lock):
+ *    take queued rows, publish, flip them queued → pending. A crash between the
+ *    last two republishes the same batch with the same messageId (notification
+ *    dedupes on it); a failed publish leaves the rows queued for the next tick.
+ *    With no queued rows left the email becomes `sent` with the count of
+ *    non-cancelled rows, or `failed` if audienceCount was never set (queuing
+ *    did not complete). Cancelling a `sending` email cancels the remaining
  *    queued rows; rows already `pending` are out and stay as they are.
  *
  * A claimed email is never re-claimed (only `scheduled` is), but unlike the old
@@ -89,8 +108,12 @@ export class ParticipantReminderDispatchService {
     for (const id of await this.reminderRepo.findDueIds(now, MAX_REMINDERS_PER_TICK)) {
       await this.guarded('claim', id, () => this.claimAndQueue(id, now));
     }
+    let budget = DRIP_BATCH_SIZE;
     for (const id of await this.reminderRepo.findSendingIds(MAX_REMINDERS_PER_TICK)) {
-      await this.guarded('drip', id, () => this.dripBatch(id));
+      if (budget <= 0) break;
+      await this.guarded('drip', id, async () => {
+        budget -= await this.dripBatch(id, budget);
+      });
     }
   }
 
@@ -129,49 +152,70 @@ export class ParticipantReminderDispatchService {
       }
       if (recipients.length === 0) return await this.reminderRepo.markSent(id, 0);
 
-      await this.sendRepo.insertQueued(id, reminder.programId, recipients);
+      await this.sendRepo.queueAudience(id, reminder.programId, recipients);
     } catch (error) {
       // Claimed but never queued: close it out rather than leave a `sending` email that drips nothing.
       this.logger.error(`[participant-reminder] claim of reminder=${id} failed: ${toErrorMessage(error)}`);
-      await this.reminderRepo.markFailed(id, 'Could not prepare the recipients, please reschedule');
+      await this.reminderRepo.markFailed(id, PREPARE_FAILED);
     }
   }
 
-  private async dripBatch(id: string): Promise<void> {
-    const reminder = await this.reminderRepo.findById(id);
-    if (!reminder) return;
+  /** Publishes up to `limit` queued rows of one email; returns how many went out. */
+  private async dripBatch(id: string, limit: number): Promise<number> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const [locked] = await tx.$queryRaw<Array<{ status: string }>>`
+          SELECT status FROM participant_reminders WHERE id = ${id}::uuid FOR UPDATE`;
+        if (locked?.status !== REMINDER_STATUS.SENDING) return 0; // cancelled while we waited
 
-    const batch = await this.sendRepo.takeQueued(id, DRIP_BATCH_SIZE);
-    if (batch.length === 0) {
-      await this.reminderRepo.markSent(id, await this.sendRepo.countNonCancelled(id));
-      return;
-    }
+        const reminder = await this.reminderRepo.findById(id, tx);
+        if (!reminder) return 0;
 
-    const program = await this.prisma.program.findUnique({
-      where: { id: reminder.programId },
-      select: PROGRAM_SELECT,
-    });
-    if (!program) throw new Error('Program not found');
+        const batch = await this.sendRepo.takeQueued(id, limit, tx);
+        if (batch.length === 0) {
+          if (reminder.audienceCount === null) {
+            await this.reminderRepo.markFailed(id, PREPARE_FAILED, tx);
+          } else {
+            await this.reminderRepo.markSent(id, await this.sendRepo.countNonCancelled(id, tx), tx);
+          }
+          return 0;
+        }
 
-    const payload: ParticipantReminderDispatchPayload = {
-      reminderId: id,
-      programId: reminder.programId,
-      programName: program.name,
-      brandId: program.brandId,
-      subject: reminder.subject,
-      body: reminder.body,
-      bodyFormat: 'html',
-      paymentsUrl: buildParticipantPaymentsUrl(program.brand),
-      replyTo: firstNonBlank(program.brand?.settings?.supportEmail, program.contactEmail) ?? SUPPORT_EMAIL,
-      allowFallback: false,
-      footerReason: `You're receiving this because you registered for ${program.name}.`,
-      recipients: batch,
-      brand: program.brand ? { name: program.brand.name, websiteUrl: program.brand.websiteUrl } : null,
-    };
+        const program = await this.prisma.program.findUnique({
+          where: { id: reminder.programId },
+          select: PROGRAM_SELECT,
+        });
+        if (!program) {
+          await this.reminderRepo.markFailed(id, 'Program not found', tx);
+          return 0;
+        }
 
-    // A publish failure leaves the rows queued: next tick retries the same batch.
-    await this.rabbitmqProducer.emit('reminder.participant.dispatch', payload);
-    await this.sendRepo.markPublished(id, batch.map((recipient) => recipient.participantId));
+        const payload: ParticipantReminderDispatchPayload = {
+          reminderId: id,
+          programId: reminder.programId,
+          programName: program.name,
+          brandId: program.brandId,
+          subject: reminder.subject,
+          body: reminder.body,
+          bodyFormat: 'html',
+          paymentsUrl: buildParticipantPaymentsUrl(program.brand),
+          replyTo: firstNonBlank(program.brand?.settings?.supportEmail, program.contactEmail) ?? SUPPORT_EMAIL,
+          allowFallback: false,
+          footerReason: `You're receiving this because you registered for ${program.name}.`,
+          recipients: batch,
+          brand: program.brand ? { name: program.brand.name, websiteUrl: program.brand.websiteUrl } : null,
+        };
+
+        const participantIds = batch.map((recipient) => recipient.participantId);
+        // A publish failure throws, rolling back: rows stay queued and the next tick retries the same batch.
+        await this.rabbitmqProducer.emit('reminder.participant.dispatch', payload, {
+          messageId: buildBatchMessageId(id, participantIds),
+        });
+        await this.sendRepo.markPublished(id, participantIds, tx);
+        return batch.length;
+      },
+      { timeout: DRIP_TX_TIMEOUT_MS },
+    );
   }
 }
 
