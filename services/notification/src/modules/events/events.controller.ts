@@ -1431,9 +1431,21 @@ export class EventsController {
         // recipients not yet sent to.
         const results: ParticipantReminderSendResult[] = [];
 
+        // The send-once record is keyed on the reminder, not on this message:
+        // the API sends differently sized batches per tick, so the same person
+        // can arrive in more than one batch (crash-republish) and must still be
+        // mailed once. A person already sent reports `sent` again from the
+        // stored record, so their API row never stays `pending`.
+        // TTL is the idempotency default (24h), refreshed when the send is
+        // recorded: a 20k drip (~100 min) is well inside it.
+        // ponytail: a payload without reminderId (old API) keys on the message.
+        const recipientKeyPrefix = reminderId
+          ? `notification:idempotency:participant-reminder:${reminderId}`
+          : dedupeKey;
+
         for (const recipient of recipients) {
           const result = await this.sendOncePerRecipient(
-            dedupeKey,
+            recipientKeyPrefix,
             recipient,
             () =>
               this.emailService.sendParticipantReminderEmail(recipient.email, {
@@ -1564,7 +1576,7 @@ export class EventsController {
    * lands re-mails that one recipient on takeover; a duplicate beats a drop.
    */
   private async sendOncePerRecipient(
-    dedupeKey: string,
+    keyPrefix: string,
     recipient: { participantId: string; email: string },
     send: () => Promise<unknown>,
     logFailure: (error: unknown) => void,
@@ -1580,7 +1592,7 @@ export class EventsController {
         .update(recipient.email.toLowerCase())
         .digest('hex')
         .slice(0, 24);
-    const key = `${dedupeKey}:recipient:${recipientId}`;
+    const key = `${keyPrefix}:recipient:${recipientId}`;
 
     const claim = await this.idempotencyService.claimRecipient(key);
     if (claim.state === 'in_progress') return null;
