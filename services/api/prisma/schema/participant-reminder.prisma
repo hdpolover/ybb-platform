@@ -2,10 +2,8 @@
 // PARTICIPANT REMINDERS
 // ============================================================================
 
-// An admin-drafted, admin-scheduled reminder email to a computed audience of
-// participants in one program. `registration_fee_unpaid` was the first
-// audience and is deliberately the shape the others (application_draft_
-// unsubmitted, program_fee_unpaid — see REMINDER_AUDIENCES) were cloned from.
+// An admin-drafted, admin-scheduled email to a filter-selected set of
+// participants in one program.
 //
 // There is no automatic date-offset sending here on purpose. A reminder only
 // ever goes out because an admin wrote it, previewed exactly who would get it,
@@ -16,13 +14,10 @@ model ParticipantReminder {
   id        String @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
   programId String @map("program_id") @db.Uuid
 
-  // Which audience query this reminder targets. Plain varchar rather than a
-  // Prisma enum so adding the next reminder type stays a purely additive
-  // migration (no CREATE TYPE / ALTER TYPE ... ADD VALUE, which cannot run
-  // inside a transaction) — same choice as LoaBatchRecipientSend.status.
-  // Constrained by a CHECK in the migration (widened, additively, in
-  // 20260908140000_expand_participant_reminder_audiences). See REMINDER_AUDIENCES.
-  audience String @default("registration_fee_unpaid") @db.VarChar(50)
+  // Recipient filter chosen by the admin (validated by the DTO), stored as
+  // JSON so a new filter dimension needs no migration. `{}` = every participant
+  // in the program.
+  filters Json @default("{}")
 
   subject String @db.VarChar(255)
 
@@ -39,7 +34,7 @@ model ParticipantReminder {
   // the reminder is still a draft.
   scheduledAt DateTime? @map("scheduled_at") @db.Timestamptz(6)
 
-  // 'draft' | 'scheduled' | 'sending' | 'sent' | 'cancelled'.
+  // 'draft' | 'scheduled' | 'sending' | 'sent' | 'cancelled' | 'failed'.
   // The only legal transitions are draft→scheduled, scheduled→draft,
   // draft/scheduled→cancelled, scheduled→sending→sent. Every one of them is
   // performed as a conditional updateMany guarded on the current status, so
@@ -59,6 +54,13 @@ model ParticipantReminder {
   // 0 is a real, recorded outcome — an empty audience sends nothing and is
   // still marked `sent`.
   audienceCount Int? @map("audience_count")
+
+  // Recipient count the admin confirmed in the UI before sending; dispatch
+  // holds the send if the live audience has grown past it.
+  confirmedCount Int? @map("confirmed_count")
+
+  // Why a reminder ended in `failed` (e.g. held for audience growth).
+  failureReason String? @map("failure_reason") @db.Text
 
   createdBy String   @map("created_by") @db.Uuid
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -97,8 +99,8 @@ model ParticipantReminderSend {
   // audit question is "where did it go", not "where would it go today".
   email String @db.VarChar(255)
 
-  // 'pending' | 'sent' | 'failed'. Constrained by a CHECK in the migration.
-  status String @default("pending") @db.VarChar(20)
+  // 'queued' | 'pending' | 'sent' | 'failed' | 'cancelled'. Constrained by a CHECK in the migration.
+  status String @default("queued") @db.VarChar(20)
 
   providerMessageId String? @map("provider_message_id") @db.VarChar(255)
   errorMessage      String? @map("error_message") @db.Text
