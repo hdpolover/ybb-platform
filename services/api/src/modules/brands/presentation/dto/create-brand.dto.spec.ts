@@ -64,3 +64,11 @@ describe('UpdateBrandDto.name/.slug MaxLength(100) (inherited via PartialType)',
     expect(errors.some((e) => e.property === 'slug')).toBe(true);
   });
 });
+
+describe('CreateBrandDto brand URLs always carry a scheme', () => {
+  it('prefixes https:// on a bare domain', async () => {
+    const dto = plainToInstance(CreateBrandDto, { ...basePayload, websiteUrl: 'example.com' });
+    expect(await validate(dto)).toHaveLength(0);
+    expect(dto.websiteUrl).toBe('https://example.com');
+  });
+});
