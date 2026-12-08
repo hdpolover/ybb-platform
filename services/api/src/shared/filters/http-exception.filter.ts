@@ -63,6 +63,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
     // dropped by the fixed whitelist below, same failure class as `errors`.
     // Only included when present, to stay backward compatible.
     let blockers: unknown;
+    // Optional numeric count (e.g. the fresh recipient count on a participant-email
+    // AUDIENCE_CHANGED 409, so the admin UI can re-confirm without a second request).
+    let count: number | undefined;
     // Server-side-only detail appended to the 4xx warn line. A Prisma error
     // that now maps to a 4xx would otherwise lose its trail entirely: the
     // client message is hand-written and the 5xx error+stack branch no longer
@@ -101,6 +104,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
       }
       if (typeof body === 'object' && body !== null && 'blockers' in body && Array.isArray((body as { blockers: unknown }).blockers)) {
         blockers = (body as { blockers: unknown[] }).blockers;
+      }
+      if (typeof body === 'object' && body !== null && typeof (body as { count?: unknown }).count === 'number') {
+        count = (body as { count: number }).count;
       }
       // Sanitize 5xx messages in production
       if (isProd && status >= 500) {
@@ -157,6 +163,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       ...(errorCode ? { errorCode } : {}),
       ...(errors ? { errors } : {}),
       ...(blockers ? { blockers } : {}),
+      ...(count !== undefined ? { count } : {}),
     });
   }
 }

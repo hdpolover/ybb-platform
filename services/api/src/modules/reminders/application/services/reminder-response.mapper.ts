@@ -1,0 +1,40 @@
+// src/modules/reminders/application/services/reminder-response.mapper.ts
+import {
+  ParticipantReminderResponseDto,
+  ParticipantReminderSendSummaryDto,
+} from '../dto/participant-reminder.dto';
+
+export type ReminderRow = Omit<ParticipantReminderResponseDto, 'summary' | 'status' | 'filters'> & {
+  status: string;
+  filters: unknown;
+};
+
+export const EMPTY_SUMMARY: ParticipantReminderSendSummaryDto = {
+  total: 0,
+  pending: 0,
+  sent: 0,
+  failed: 0,
+};
+
+export function toResponse(
+  reminder: ReminderRow,
+  summary: ParticipantReminderSendSummaryDto,
+): ParticipantReminderResponseDto {
+  return {
+    id: reminder.id,
+    programId: reminder.programId,
+    filters: (reminder.filters ?? {}) as ParticipantReminderResponseDto['filters'],
+    subject: reminder.subject,
+    body: reminder.body,
+    scheduledAt: reminder.scheduledAt,
+    status: reminder.status as ParticipantReminderResponseDto['status'],
+    dispatchedAt: reminder.dispatchedAt,
+    sentAt: reminder.sentAt,
+    cancelledAt: reminder.cancelledAt,
+    audienceCount: reminder.audienceCount,
+    confirmedCount: reminder.confirmedCount,
+    failureReason: reminder.failureReason,
+    createdAt: reminder.createdAt,
+    summary,
+  };
+}

@@ -49,7 +49,7 @@ describe('ParticipantReminderRepository', () => {
       await repo.cancelIfNotSending('rem-1');
 
       expect(updateMany).toHaveBeenCalledWith({
-        where: { id: 'rem-1', status: { in: ['draft', 'scheduled'] } },
+        where: { id: 'rem-1', status: { in: ['draft', 'scheduled', 'failed'] } },
         data: { status: 'cancelled', cancelledAt: expect.any(Date) },
       });
     });
@@ -66,7 +66,7 @@ describe('ParticipantReminderRepository', () => {
       // Dispatcher first -> status becomes 'sending' -> this matches nothing
       // and the admin is told it is too late. There is no window in which both
       // succeed, because both are single conditional UPDATEs on the same row.
-      const cancelWhere = { id: 'rem-1', status: { in: ['draft', 'scheduled'] } };
+      const cancelWhere = { id: 'rem-1', status: { in: ['draft', 'scheduled', 'failed'] } };
       await repo.cancelIfNotSending('rem-1');
       expect(updateMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: cancelWhere }),
@@ -79,9 +79,19 @@ describe('ParticipantReminderRepository', () => {
       await repo.updateIfEditable('rem-1', { subject: 'New' });
 
       expect(updateMany).toHaveBeenCalledWith({
-        where: { id: 'rem-1', status: { in: ['draft', 'scheduled'] } },
+        where: { id: 'rem-1', status: { in: ['draft', 'scheduled', 'failed'] } },
         data: { subject: 'New' },
       });
+    });
+  });
+
+  describe('updateIfEditable filters', () => {
+    it('writes filters as JSON and omits the key when not edited', async () => {
+      await repo.updateIfEditable('rem-1', { filters: { country: 'ID' }, confirmedCount: null });
+
+      expect(updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { filters: { country: 'ID' }, confirmedCount: null } }),
+      );
     });
   });
 

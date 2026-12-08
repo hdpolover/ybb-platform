@@ -1,4 +1,4 @@
-import { ArgumentsHost, BadRequestException, HttpException, HttpStatus, Logger } from '@nestjs/common';
+import { ArgumentsHost, BadRequestException, ConflictException, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { HttpExceptionFilter } from './http-exception.filter';
 
@@ -146,6 +146,16 @@ describe('HttpExceptionFilter', () => {
         ],
       }),
     );
+  });
+
+  it('forwards a numeric count from the exception body (participant-email AUDIENCE_CHANGED 409)', () => {
+    const host = makeHost({ method: 'POST', url: '/v1/programs/prog-1/reminders' });
+
+    filter.catch(new ConflictException({ code: 'AUDIENCE_CHANGED', count: 7, message: 'Changed.' }), host);
+
+    expect(statusMock).toHaveBeenCalledWith(409);
+    const [body] = jsonMock.mock.calls[0];
+    expect(body).toEqual(expect.objectContaining({ errorCode: 'AUDIENCE_CHANGED', count: 7 }));
   });
 
   it('does not forward a non-array blockers value, and does not break the response', () => {

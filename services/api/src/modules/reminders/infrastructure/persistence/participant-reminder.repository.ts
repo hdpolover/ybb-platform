@@ -1,6 +1,7 @@
 // src/modules/reminders/infrastructure/persistence/participant-reminder.repository.ts
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { ApplicationFilters } from '@modules/applications/infrastructure/persistence/application-filters';
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
 import {
   REMINDER_EDITABLE_STATUSES,
@@ -8,21 +9,24 @@ import {
   ReminderStatus,
 } from '../../reminder.constants';
 
-export interface CreateReminderData {
+export interface UpdateReminderData {
+  filters?: ApplicationFilters;
+  subject?: string;
+  body?: string;
+  scheduledAt?: Date | null;
+  status?: ReminderStatus;
+  confirmedCount?: number | null;
+  failureReason?: string | null;
+}
+
+export interface CreateReminderData extends UpdateReminderData {
   programId: string;
-  audience: string;
+  filters: ApplicationFilters;
   subject: string;
   body: string;
   scheduledAt: Date | null;
   status: ReminderStatus;
   createdBy: string;
-}
-
-export interface UpdateReminderData {
-  subject?: string;
-  body?: string;
-  scheduledAt?: Date | null;
-  status?: ReminderStatus;
 }
 
 export interface FindByProgramParams {
@@ -66,7 +70,7 @@ export class ParticipantReminderRepository {
   }
 
   async create(data: CreateReminderData) {
-    return this.prisma.participantReminder.create({ data });
+    return this.prisma.participantReminder.create({ data: toPrismaData(data) as Prisma.ParticipantReminderUncheckedCreateInput });
   }
 
   /**
@@ -78,7 +82,7 @@ export class ParticipantReminderRepository {
   async updateIfEditable(id: string, data: UpdateReminderData) {
     const result = await this.prisma.participantReminder.updateMany({
       where: { id, status: { in: [...REMINDER_EDITABLE_STATUSES] } },
-      data,
+      data: toPrismaData(data),
     });
     if (result.count === 0) return null;
     return this.findById(id);
@@ -147,4 +151,10 @@ export class ParticipantReminderRepository {
       data: { status: REMINDER_STATUS.SENT, sentAt: new Date(), audienceCount },
     });
   }
+}
+
+// ApplicationFilters is a plain JSON object; Prisma's Json input type just needs the cast.
+function toPrismaData<T extends UpdateReminderData>(data: T) {
+  const { filters, ...rest } = data;
+  return filters ? { ...rest, filters: filters as Prisma.InputJsonObject } : rest;
 }

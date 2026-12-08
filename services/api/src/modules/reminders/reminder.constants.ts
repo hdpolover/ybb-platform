@@ -18,10 +18,11 @@ export type ReminderStatus = (typeof REMINDER_STATUS)[keyof typeof REMINDER_STAT
 
 export const REMINDER_STATUS_VALUES: readonly string[] = Object.values(REMINDER_STATUS);
 
-/** Statuses an admin may still edit or cancel. */
+/** Statuses an admin may still edit or cancel. A failed email is editable so it can be rescheduled. */
 export const REMINDER_EDITABLE_STATUSES: readonly ReminderStatus[] = [
   REMINDER_STATUS.DRAFT,
   REMINDER_STATUS.SCHEDULED,
+  REMINDER_STATUS.FAILED,
 ];
 
 export const REMINDER_SEND_STATUS = {
@@ -59,7 +60,7 @@ export const REMINDER_LIST_MAX_LIMIT = 100;
 
 /** Hard cap on recipients per email; larger audiences must be narrowed by filters. */
 export const MAX_EMAIL_RECIPIENTS = 20000;
-/** Audiences at or above this size need an explicit count confirmation to send. */
+/** Audiences strictly larger than this (count > threshold) need an explicit acknowledgement to send. */
 export const LARGE_AUDIENCE_THRESHOLD = 1000;
 /** Recipients released to the notification queue per drip tick. */
 export const DRIP_BATCH_SIZE = 200;

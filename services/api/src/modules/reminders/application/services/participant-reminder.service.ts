@@ -1,25 +1,19 @@
 // src/modules/reminders/application/services/participant-reminder.service.ts
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ApplicationFilters } from '@modules/applications/infrastructure/persistence/application-filters';
+import { readPersonalDataField } from '@modules/portal/application/services/loa-render-data.service';
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
-import { renderReminderSubjectTokens, renderReminderTokens } from '@shared/utils/reminder-message-tokens.util';
 import { ParticipantReminderRepository } from '../../infrastructure/persistence/participant-reminder.repository';
 import { ParticipantReminderSendRepository } from '../../infrastructure/persistence/participant-reminder-send.repository';
-import { ReminderAudienceRegistry } from './reminder-audience.registry';
+import { ParticipantEmailAudienceService } from './participant-email-audience.service';
+import { planScheduleChange } from './reminder-schedule';
+import { renderReminderPreview, sanitizeReminderBody } from './reminder-preview';
+import { EMPTY_SUMMARY, ReminderRow, toResponse } from './reminder-response.mapper';
 import {
-  REMINDER_AUDIENCE_OVERLAP_NOTES,
-  REMINDER_AUDIENCE_VALUES,
-  REMINDER_AUDIENCES,
   REMINDER_EDITABLE_STATUSES,
   REMINDER_LIST_DEFAULT_LIMIT,
   REMINDER_LIST_MAX_LIMIT,
-  REMINDER_STATUS,
   REMINDER_STATUS_VALUES,
-  ReminderAudience,
   ReminderStatus,
 } from '../../reminder.constants';
 import {
@@ -40,32 +34,11 @@ export interface ListRemindersQuery {
   search?: string;
 }
 
-type ReminderRow = {
-  id: string;
-  programId: string;
-  audience: string;
-  subject: string;
-  body: string;
-  scheduledAt: Date | null;
-  status: string;
-  dispatchedAt: Date | null;
-  sentAt: Date | null;
-  cancelledAt: Date | null;
-  audienceCount: number | null;
-  createdAt: Date;
-};
-
-const EMPTY_SUMMARY: ParticipantReminderSendSummaryDto = {
-  total: 0,
-  pending: 0,
-  sent: 0,
-  failed: 0,
-};
-
 /**
- * Admin-facing CRUD for participant reminders. Nothing here sends anything —
- * the only send path is ParticipantReminderDispatchService's cron, reached
- * exclusively by a reminder an admin explicitly moved to `scheduled`.
+ * Admin-facing CRUD for participant emails. Nothing here sends anything: the
+ * only send path is ParticipantReminderDispatchService's cron, reached
+ * exclusively by an email an admin explicitly moved to `scheduled` after
+ * confirming the recipient count.
  */
 @Injectable()
 export class ParticipantReminderService {
@@ -73,53 +46,35 @@ export class ParticipantReminderService {
     private readonly prisma: PrismaService,
     private readonly reminderRepo: ParticipantReminderRepository,
     private readonly sendRepo: ParticipantReminderSendRepository,
-    private readonly audienceRegistry: ReminderAudienceRegistry,
+    private readonly audience: ParticipantEmailAudienceService,
   ) {}
 
-  async previewAudience(
-    programId: string,
-    audience: string = REMINDER_AUDIENCES.REGISTRATION_FEE_UNPAID,
-  ): Promise<ReminderAudiencePreviewDto> {
-    await this.assertProgramExists(programId);
-    this.assertValidAudience(audience);
-
-    const result = await this.audienceRegistry.resolve(audience).preview(programId);
-
-    return {
-      audience,
-      applicable: result.applicable,
-      count: result.count,
-      listLimit: result.listLimit,
-      members: result.members,
-      overlapNote: REMINDER_AUDIENCE_OVERLAP_NOTES[audience as ReminderAudience] ?? null,
-      preview: null,
-    };
+  async previewAudience(programId: string, filters: ApplicationFilters): Promise<ReminderAudiencePreviewDto> {
+    await this.loadProgram(programId);
+    const result = await this.audience.preview(programId, filters);
+    return { count: result.count, listLimit: result.listLimit, members: result.members, preview: null };
   }
 
   /**
    * Same audience, plus the draft rendered against the first real member, so an
-   * admin sees the exact text a participant will read — token substitution
-   * included — before committing to a send time. Falls back to a clearly
-   * labelled sample name when the audience is empty.
+   * admin sees the exact text a participant will read before committing to a
+   * send time. Falls back to a sample name when the audience is empty.
    */
   async previewMessage(
     programId: string,
     subject: string,
     body: string,
-    audience: string = REMINDER_AUDIENCES.REGISTRATION_FEE_UNPAID,
+    filters: ApplicationFilters,
   ): Promise<ReminderAudiencePreviewDto> {
-    const audiencePreview = await this.previewAudience(programId, audience);
-    const program = await this.assertProgramExists(programId);
-    const participantName = audiencePreview.members[0]?.participantName ?? 'Participant';
-    // The real payments URL is per brand and resolved at send time; the preview keeps the token visible.
-    const values = { participantName, programName: program.name, paymentsUrl: '{{payments_url}}' };
+    const program = await this.loadProgram(programId);
+    const result = await this.audience.preview(programId, filters, 1);
+    const participantName = result.members[0]?.participantName ?? 'Participant';
 
     return {
-      ...audiencePreview,
-      preview: {
-        subject: renderReminderSubjectTokens(subject, values),
-        body: renderReminderTokens(body, values),
-      },
+      count: result.count,
+      listLimit: result.listLimit,
+      members: result.members,
+      preview: renderReminderPreview(subject, body, participantName, program),
     };
   }
 
@@ -133,7 +88,7 @@ export class ParticipantReminderService {
     programId: string,
     query: ListRemindersQuery = {},
   ): Promise<ParticipantReminderListResponseDto> {
-    await this.assertProgramExists(programId);
+    await this.loadProgram(programId);
 
     // Number(garbageString) is NaN, and a malformed page/limit query param must
     // fall back to the default rather than propagate NaN into Prisma's skip/take.
@@ -169,7 +124,7 @@ export class ParticipantReminderService {
   ): Promise<ParticipantReminderDetailResponseDto> {
     const reminder = await this.assertReminderInProgram(programId, reminderId);
     const sends = await this.sendRepo.findByReminder(reminderId);
-    const recipients = await this.attachParticipantNames(sends);
+    const recipients = await this.attachParticipantNames(programId, sends);
 
     const summary = sends.reduce<ParticipantReminderSendSummaryDto>(
       (counts, send) => ({
@@ -195,17 +150,16 @@ export class ParticipantReminderService {
     dto: CreateParticipantReminderDto,
     adminUserId: string,
   ): Promise<ParticipantReminderResponseDto> {
-    await this.assertProgramExists(programId);
-    const scheduledAt = this.resolveScheduledAt(dto.scheduledAt);
+    const program = await this.loadProgram(programId);
+    const schedule = await planScheduleChange(this.audience, program, null, dto.filters, true, dto);
 
     const reminder = await this.reminderRepo.create({
       programId,
-      audience: dto.audience ?? REMINDER_AUDIENCES.REGISTRATION_FEE_UNPAID,
+      filters: dto.filters,
       subject: dto.subject,
-      body: dto.body,
-      scheduledAt,
-      status: scheduledAt ? REMINDER_STATUS.SCHEDULED : REMINDER_STATUS.DRAFT,
+      body: sanitizeReminderBody(dto.body),
       createdBy: adminUserId,
+      ...(schedule as Required<typeof schedule>),
     });
 
     return toResponse(reminder, EMPTY_SUMMARY);
@@ -218,31 +172,28 @@ export class ParticipantReminderService {
   ): Promise<ParticipantReminderResponseDto> {
     const existing = await this.assertReminderInProgram(programId, reminderId);
     this.assertEditable(existing);
+    const program = await this.loadProgram(programId);
 
-    // `scheduledAt` absent => leave the schedule alone. `null` => back to
-    // draft. A datetime => (re)schedule. Status is derived from the resulting
-    // send time so the two can never disagree.
-    const rescheduling = dto.scheduledAt !== undefined;
-    const scheduledAt = rescheduling
-      ? this.resolveScheduledAt(dto.scheduledAt)
-      : existing.scheduledAt;
+    const filters = dto.filters ?? (existing.filters as ApplicationFilters);
+    const schedule = await planScheduleChange(
+      this.audience,
+      program,
+      existing,
+      filters,
+      dto.filters !== undefined,
+      dto,
+    );
 
     const updated = await this.reminderRepo.updateIfEditable(reminderId, {
+      ...(dto.filters !== undefined ? { filters: dto.filters } : {}),
       ...(dto.subject !== undefined ? { subject: dto.subject } : {}),
-      ...(dto.body !== undefined ? { body: dto.body } : {}),
-      ...(rescheduling ? { scheduledAt } : {}),
-      ...(rescheduling
-        ? {
-            status: scheduledAt ? REMINDER_STATUS.SCHEDULED : REMINDER_STATUS.DRAFT,
-          }
-        : {}),
+      ...(dto.body !== undefined ? { body: sanitizeReminderBody(dto.body) } : {}),
+      ...schedule,
     });
 
     if (!updated) {
       // The dispatcher claimed it between the read above and this write.
-      throw new ConflictException(
-        'This reminder is already sending and can no longer be edited.',
-      );
+      throw new ConflictException('This email is already sending and can no longer be edited.');
     }
 
     const summaries = await this.summariesFor([reminderId]);
@@ -268,53 +219,21 @@ export class ParticipantReminderService {
 
   // ── Internals ─────────────────────────────────────────────────────────────
 
-  /**
-   * GET :programId/reminders/audience takes `audience` as a free-form query
-   * param (unlike the create DTO, it is not run through class-validator), so
-   * it needs its own gate before reaching ReminderAudienceRegistry.resolve —
-   * which throws a raw Error, not an HTTP exception, on an unmapped key.
-   */
-  private assertValidAudience(audience: string): void {
-    if (!REMINDER_AUDIENCE_VALUES.includes(audience)) {
-      throw new BadRequestException(`Unknown reminder audience: ${audience}`);
-    }
-  }
-
   private assertEditable(reminder: ReminderRow): void {
     if (!REMINDER_EDITABLE_STATUSES.includes(reminder.status as ReminderStatus)) {
-      throw new ConflictException(
-        `A reminder with status "${reminder.status}" can no longer be edited.`,
-      );
+      throw new ConflictException(`An email with status "${reminder.status}" can no longer be edited.`);
     }
   }
 
-  /**
-   * The DTO already guarantees an explicit UTC offset, so this is a real
-   * instant. Scheduling into the past would be picked up by the very next
-   * dispatcher tick and mail everyone immediately — almost never what an admin
-   * meant, and the one input mistake with no undo, so it is rejected.
-   */
-  private resolveScheduledAt(value: string | null | undefined): Date | null {
-    if (value === undefined || value === null || value === '') {
-      return null;
-    }
-
-    const scheduledAt = new Date(value);
-    if (Number.isNaN(scheduledAt.getTime())) {
-      throw new BadRequestException('scheduledAt is not a valid datetime');
-    }
-    if (scheduledAt.getTime() <= Date.now()) {
-      throw new BadRequestException(
-        'scheduledAt must be in the future — a past send time would dispatch on the next tick.',
-      );
-    }
-    return scheduledAt;
-  }
-
-  private async assertProgramExists(programId: string): Promise<{ name: string }> {
+  private async loadProgram(programId: string) {
     const program = await this.prisma.program.findFirst({
       where: { id: programId, deletedAt: null },
-      select: { name: true },
+      select: {
+        id: true,
+        name: true,
+        fundingResultsAnnouncedAt: true,
+        brand: { select: { websiteUrl: true, landingUrl: true } },
+      },
     });
     if (!program) {
       throw new NotFoundException('Program not found');
@@ -358,6 +277,7 @@ export class ParticipantReminderService {
    * participants. Same treatment as the LOA recipient-send read path.
    */
   private async attachParticipantNames(
+    programId: string,
     sends: Array<{
       participantId: string;
       email: string;
@@ -372,16 +292,20 @@ export class ParticipantReminderService {
       return [];
     }
 
-    const participants = await this.prisma.participant.findMany({
-      where: { id: { in: sends.map((send) => send.participantId) } },
-      select: { id: true, fullName: true },
+    // The real name often lives only in personal_data; participants.full_name is '' until onboarding.
+    const applications = await this.prisma.participantApplication.findMany({
+      where: { programId, participantId: { in: sends.map((send) => send.participantId) }, deletedAt: null },
+      select: { participantId: true, personalData: true, participant: { select: { fullName: true } } },
     });
-    const nameById = new Map(participants.map((p) => [p.id, p.fullName]));
+    const nameById = new Map<string, string>();
+    for (const app of applications) {
+      const name = readPersonalDataField(app.personalData, 'full_name', app.participant.fullName);
+      if (name && !nameById.has(app.participantId)) nameById.set(app.participantId, name);
+    }
 
     return sends.map((send) => ({
       participantId: send.participantId,
-      // full_name is '' (not null) until onboarding completes — an empty cell
-      // reads as a bug, so fall back to the address we actually mailed.
+      // An empty cell reads as a bug, so fall back to the address we actually mailed.
       participantName: nameById.get(send.participantId) || send.email,
       email: send.email,
       status: send.status as ParticipantReminderSendResponseDto['status'],
@@ -391,25 +315,4 @@ export class ParticipantReminderService {
       sentAt: send.sentAt,
     }));
   }
-}
-
-function toResponse(
-  reminder: ReminderRow,
-  summary: ParticipantReminderSendSummaryDto,
-): ParticipantReminderResponseDto {
-  return {
-    id: reminder.id,
-    programId: reminder.programId,
-    audience: reminder.audience,
-    subject: reminder.subject,
-    body: reminder.body,
-    scheduledAt: reminder.scheduledAt,
-    status: reminder.status as ParticipantReminderResponseDto['status'],
-    dispatchedAt: reminder.dispatchedAt,
-    sentAt: reminder.sentAt,
-    cancelledAt: reminder.cancelledAt,
-    audienceCount: reminder.audienceCount,
-    createdAt: reminder.createdAt,
-    summary,
-  };
 }

@@ -32,7 +32,7 @@ describe('ParticipantRemindersController scope enforcement (real AdminScopeGuard
 
   const p = ParticipantRemindersController.prototype;
   const routes: Array<[string, (...args: never[]) => unknown]> = [
-    ['GET audience', p.getAudience],
+    ['POST audience', p.getAudience],
     ['POST preview', p.previewMessage],
     ['GET list', p.list],
     ['GET :id', p.get],
@@ -72,7 +72,7 @@ describe('ParticipantRemindersController scope enforcement (real AdminScopeGuard
   });
 });
 
-describe('ParticipantRemindersController writes need participants:write or program:write', () => {
+describe('ParticipantRemindersController permissions: writes need participants:write or program:write, reads need a participants/program permission', () => {
   const prismaRead = { admin: { findUnique: jest.fn() }, program: { findUnique: jest.fn() } };
   const guard = new AdminPermissionGuard(new Reflector(), prismaRead as unknown as PrismaReadService);
   const p = ParticipantRemindersController.prototype;
@@ -82,7 +82,7 @@ describe('ParticipantRemindersController writes need participants:write or progr
     ['POST :id/cancel', p.cancel],
   ];
   const reads: Array<[string, (...args: never[]) => unknown]> = [
-    ['GET audience', p.getAudience],
+    ['POST audience', p.getAudience],
     ['POST preview', p.previewMessage],
     ['GET list', p.list],
     ['GET :id', p.get],
@@ -114,9 +114,20 @@ describe('ParticipantRemindersController writes need participants:write or progr
     await expect(guard.canActivate(context(handler))).resolves.toBe(true);
   });
 
-  it.each(reads)('%s: stays open (no permission required)', async (_n, handler) => {
-    prismaRead.admin.findUnique.mockResolvedValue(withRole([]));
+  it.each(reads)('%s: 403 for an in-scope admin with announcements:write only', async (_n, handler) => {
+    prismaRead.admin.findUnique.mockResolvedValue(withRole(['announcements:write']));
+    await expect(guard.canActivate(context(handler))).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it.each(reads)('%s: passes with participants:read, participants:write or program:write', async (_n, handler) => {
+    for (const permission of ['participants:read', 'participants:write', 'program:write']) {
+      prismaRead.admin.findUnique.mockResolvedValue(withRole([permission]));
+      await expect(guard.canActivate(context(handler))).resolves.toBe(true);
+    }
+  });
+
+  it.each(reads)('%s: platform admin passes', async (_n, handler) => {
+    prismaRead.admin.findUnique.mockResolvedValue(PLATFORM_ADMIN);
     await expect(guard.canActivate(context(handler))).resolves.toBe(true);
-    expect(prismaRead.admin.findUnique).not.toHaveBeenCalled();
   });
 });
