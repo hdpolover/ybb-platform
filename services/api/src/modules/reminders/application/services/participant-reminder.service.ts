@@ -212,10 +212,10 @@ export class ParticipantReminderService {
     const cancelled = await this.reminderRepo.cancelIfNotSending(reminderId);
 
     if (!cancelled) {
-      throw new ConflictException(
-        'This reminder has already started sending and can no longer be cancelled.',
-      );
+      throw new ConflictException('This email has already been sent or cancelled.');
     }
+    // A mid-drip cancel: rows not yet released must never go out.
+    await this.sendRepo.cancelQueued(reminderId);
 
     const summaries = await this.summariesFor([reminderId]);
     return toResponse(cancelled, summaries.get(reminderId) ?? EMPTY_SUMMARY);

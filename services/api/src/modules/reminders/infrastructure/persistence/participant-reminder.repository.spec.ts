@@ -45,32 +45,19 @@ describe('ParticipantReminderRepository', () => {
   });
 
   describe('cancelIfNotSending', () => {
-    it('only cancels a draft or still-scheduled reminder', async () => {
+    it('cancels anything not yet finished, including an email mid-drip (sending)', async () => {
       await repo.cancelIfNotSending('rem-1');
 
       expect(updateMany).toHaveBeenCalledWith({
-        where: { id: 'rem-1', status: { in: ['draft', 'scheduled', 'failed'] } },
+        where: { id: 'rem-1', status: { in: ['draft', 'scheduled', 'failed', 'sending'] } },
         data: { status: 'cancelled', cancelledAt: expect.any(Date) },
       });
     });
 
-    it('reports failure rather than pretending an in-flight send was stopped', async () => {
+    it('reports failure for an email that is already sent or cancelled', async () => {
       updateMany.mockResolvedValue({ count: 0 });
 
       await expect(repo.cancelIfNotSending('rem-1')).resolves.toBeNull();
-    });
-
-    it('races the dispatcher deterministically: whichever UPDATE lands first wins', async () => {
-      // Cancel first -> status becomes 'cancelled' -> the dispatcher's
-      // `WHERE status = 'scheduled'` matches nothing and nothing is sent.
-      // Dispatcher first -> status becomes 'sending' -> this matches nothing
-      // and the admin is told it is too late. There is no window in which both
-      // succeed, because both are single conditional UPDATEs on the same row.
-      const cancelWhere = { id: 'rem-1', status: { in: ['draft', 'scheduled', 'failed'] } };
-      await repo.cancelIfNotSending('rem-1');
-      expect(updateMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: cancelWhere }),
-      );
     });
   });
 
@@ -180,6 +167,31 @@ describe('ParticipantReminderRepository', () => {
         where: { status: 'scheduled', scheduledAt: { not: null, lte: now } },
         select: { id: true },
         orderBy: { scheduledAt: 'asc' },
+        take: 20,
+      });
+    });
+  });
+
+  describe('markFailed', () => {
+    it('records the reason, guarded on sending, via updateMany', async () => {
+      await repo.markFailed('rem-1', 'Audience of 20001 is over the 20000 limit');
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: 'rem-1', status: 'sending' },
+        data: { status: 'failed', failureReason: 'Audience of 20001 is over the 20000 limit' },
+      });
+    });
+  });
+
+  describe('findSendingIds', () => {
+    it('selects only sending emails, oldest first', async () => {
+      findMany.mockResolvedValue([{ id: 'rem-1' }]);
+
+      expect(await repo.findSendingIds(20)).toEqual(['rem-1']);
+      expect(findMany).toHaveBeenCalledWith({
+        where: { status: 'sending' },
+        select: { id: true },
+        orderBy: { dispatchedAt: 'asc' },
         take: 20,
       });
     });

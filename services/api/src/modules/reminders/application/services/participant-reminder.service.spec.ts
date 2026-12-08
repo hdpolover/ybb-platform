@@ -34,6 +34,7 @@ function build(program: Record<string, unknown> = {}) {
   const cancelIfNotSending = jest.fn().mockResolvedValue(row({ status: 'cancelled', cancelledAt: new Date() }));
   const updateIfEditable = jest.fn().mockImplementation((_id, data) => Promise.resolve(row(data)));
   const findByProgram = jest.fn().mockResolvedValue({ rows: [], total: 0 });
+  const cancelQueued = jest.fn().mockResolvedValue(undefined);
 
   const count = jest.fn().mockResolvedValue(2);
   const preview = jest.fn().mockResolvedValue({
@@ -59,13 +60,14 @@ function build(program: Record<string, unknown> = {}) {
     prisma as unknown as PrismaService,
     { create, findById, cancelIfNotSending, updateIfEditable, findByProgram } as unknown as ParticipantReminderRepository,
     {
+      cancelQueued,
       findByReminder: jest.fn().mockResolvedValue([]),
       summariseByReminderIds: jest.fn().mockResolvedValue([]),
     } as unknown as ParticipantReminderSendRepository,
     audience,
   );
 
-  return { service, create, findById, cancelIfNotSending, updateIfEditable, findByProgram, count, preview, prisma };
+  return { service, create, findById, cancelIfNotSending, cancelQueued, updateIfEditable, findByProgram, count, preview, prisma };
 }
 
 const base = { filters: {}, subject: 'S', body: '<p>B</p>' };
@@ -291,19 +293,21 @@ describe('ParticipantReminderService', () => {
 
   describe('cancel', () => {
     it('cancels a scheduled reminder', async () => {
-      const { service, cancelIfNotSending } = build();
+      const { service, cancelIfNotSending, cancelQueued } = build();
 
       const cancelled = await service.cancel('prog-1', 'rem-1');
 
       expect(cancelIfNotSending).toHaveBeenCalledWith('rem-1');
+      expect(cancelQueued).toHaveBeenCalledWith('rem-1');
       expect(cancelled.status).toBe('cancelled');
     });
 
-    it('409s rather than reporting success once the dispatcher has claimed it', async () => {
-      const { service, cancelIfNotSending } = build();
+    it('409s rather than reporting success once the email is already sent or cancelled', async () => {
+      const { service, cancelIfNotSending, cancelQueued } = build();
       cancelIfNotSending.mockResolvedValue(null);
 
       await expect(service.cancel('prog-1', 'rem-1')).rejects.toBeInstanceOf(ConflictException);
+      expect(cancelQueued).not.toHaveBeenCalled();
     });
 
     it('refuses to touch a reminder belonging to another program', async () => {

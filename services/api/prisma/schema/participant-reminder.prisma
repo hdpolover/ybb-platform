@@ -21,9 +21,8 @@ model ParticipantReminder {
 
   subject String @db.VarChar(255)
 
-  // Plain text, not HTML. The notification service escapes it and wraps it in
-  // the shared email layout, so an admin cannot paste markup that breaks the
-  // template. Supports {{participant_name}} / {{program_name}} tokens — see
+  // Sanitised HTML (see email-html.sanitizer). The notification service wraps it
+  // in the shared email layout. Supports {{participant_name}} / {{program_name}} tokens — see
   // reminder-message-tokens.util.ts.
   body String @db.Text
 
@@ -35,15 +34,17 @@ model ParticipantReminder {
   scheduledAt DateTime? @map("scheduled_at") @db.Timestamptz(6)
 
   // 'draft' | 'scheduled' | 'sending' | 'sent' | 'cancelled' | 'failed'.
-  // The only legal transitions are draft→scheduled, scheduled→draft,
-  // draft/scheduled→cancelled, scheduled→sending→sent. Every one of them is
-  // performed as a conditional updateMany guarded on the current status, so
-  // the database — not timing — is what makes dispatch at-most-once.
+  // Lifecycle: draft<->scheduled; draft/scheduled/failed->cancelled;
+  // scheduled->sending (the atomic claim) and then either sending->failed (a
+  // claim-time rule rejected it: cap, audience growth, FF embargo), or
+  // sending->sent once every queued send row has been released (the drip), or
+  // sending->cancelled. A failed email is editable and can be rescheduled.
+  // Every transition is a conditional updateMany guarded on the current
+  // status, so the database — not timing — decides who wins a race.
   status String @default("draft") @db.VarChar(20)
 
-  // Set when the dispatcher wins the scheduled→sending claim. A row still
-  // sitting in `sending` means the process died mid-fan-out; the dispatcher
-  // deliberately never re-claims it (see ParticipantReminderDispatchService).
+  // Set when the dispatcher wins the scheduled→sending claim. A `sending`
+  // email keeps dripping its queued send rows on each tick until none are left.
   dispatchedAt DateTime? @map("dispatched_at") @db.Timestamptz(6)
   sentAt       DateTime? @map("sent_at") @db.Timestamptz(6)
   cancelledAt  DateTime? @map("cancelled_at") @db.Timestamptz(6)
@@ -73,14 +74,15 @@ model ParticipantReminder {
   @@map("participant_reminders")
 }
 
-// Per-recipient audit trail, written in two phases exactly like
-// LoaBatchRecipientSend:
-//   1. The API inserts one `pending` row per recipient at dispatch time,
-//      BEFORE publishing reminder.participant.dispatch — so "who was supposed
-//      to get this?" survives a broker or notification-service outage.
-//   2. services/notification reports each outcome back over
-//      reminder.participant.send_result; ReminderSendResultsController flips
-//      the row to `sent` (with the provider message id) or `failed`.
+// Per-recipient audit trail and drip queue:
+//   1. At claim the API inserts one `queued` row per recipient — so "who was
+//      supposed to get this?" survives a broker or notification-service outage.
+//   2. Each tick publishes a batch to reminder.participant.dispatch and flips
+//      those rows to `pending` (a cancel turns the still-`queued` ones into
+//      `cancelled`).
+//   3. services/notification reports each outcome back over
+//      reminder.participant.send_result; ReminderSendResultsController flips a
+//      `pending` row to `sent` (with the provider message id) or `failed`.
 //
 // services/notification has no database access of its own (no Prisma or pg
 // dependency), so the API stays the single writer to its own schema.

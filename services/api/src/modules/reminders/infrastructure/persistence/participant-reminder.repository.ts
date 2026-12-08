@@ -95,14 +95,15 @@ export class ParticipantReminderRepository {
   }
 
   /**
-   * Cancelling is the safety valve, so it is a single conditional UPDATE on
-   * exactly the statuses that have not yet been claimed for sending. If the
-   * dispatcher already flipped the row to `sending`, this matches nothing and
-   * the caller reports "too late" instead of pretending the send was stopped.
+   * Cancelling is the safety valve, so it is a single conditional UPDATE on the
+   * statuses that can still be stopped: not yet claimed, or `sending` (a drip
+   * in progress; the caller then cancels the remaining queued rows). `sent`,
+   * `failed`-then-sent and already-cancelled emails match nothing and the
+   * caller reports "too late".
    */
   async cancelIfNotSending(id: string) {
     const result = await this.prisma.participantReminder.updateMany({
-      where: { id, status: { in: [...REMINDER_EDITABLE_STATUSES] } },
+      where: { id, status: { in: [...REMINDER_EDITABLE_STATUSES, REMINDER_STATUS.SENDING] } },
       data: { status: REMINDER_STATUS.CANCELLED, cancelledAt: new Date() },
     });
     if (result.count === 0) return null;
@@ -127,14 +128,12 @@ export class ParticipantReminderRepository {
    * THE idempotency primitive. A single `UPDATE ... WHERE id = $1 AND status =
    * 'scheduled'` is atomic in Postgres, so of any number of concurrent
    * dispatchers — a second scheduler tick, a second replica, a restart racing
-   * itself — exactly one observes count === 1 and is allowed to fan out. Every
-   * other caller gets null and does nothing. Mirrors LoaReleaseBatchRepository
-   * .release()'s `transitioned` flag, which exists for the same reason.
+   * itself — exactly one observes count === 1 and is allowed to queue the
+   * recipients. Every other caller gets null and does nothing. Mirrors
+   * LoaReleaseBatchRepository.release()'s `transitioned` flag.
    *
-   * A row left in `sending` (process died mid-fan-out) is never re-claimed by
-   * anything: this method only ever matches `scheduled`. That is the deliberate
-   * choice of at-most-once over at-least-once — a stuck row is visible to an
-   * admin and fixable; a double mail-out to a few thousand participants is not.
+   * Only `scheduled` is ever claimed. A `sending` email is not re-claimed; it is
+   * resumed by the drip, which works off its durable queued rows.
    */
   async claimForSending(id: string) {
     const result = await this.prisma.participantReminder.updateMany({
@@ -143,6 +142,28 @@ export class ParticipantReminderRepository {
     });
     if (result.count === 0) return null;
     return this.findById(id);
+  }
+
+  /** Ids of emails mid-drip (claimed, queued rows being released), oldest first. */
+  async findSendingIds(limit: number): Promise<string[]> {
+    const rows = await this.prisma.participantReminder.findMany({
+      where: { status: REMINDER_STATUS.SENDING },
+      select: { id: true },
+      orderBy: { dispatchedAt: 'asc' },
+      take: limit,
+    });
+    return rows.map((row) => row.id);
+  }
+
+  /**
+   * A claim-time rule rejected the send (cap, growth hold, FF embargo). Guarded
+   * on `sending` so it cannot overwrite a cancel. `updateMany` so updatedAt moves.
+   */
+  async markFailed(id: string, reason: string) {
+    await this.prisma.participantReminder.updateMany({
+      where: { id, status: REMINDER_STATUS.SENDING },
+      data: { status: REMINDER_STATUS.FAILED, failureReason: reason },
+    });
   }
 
   /**
