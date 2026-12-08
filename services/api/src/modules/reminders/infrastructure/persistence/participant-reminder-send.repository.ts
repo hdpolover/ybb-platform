@@ -14,6 +14,7 @@ import {
 // Rows per createMany: 5 columns x 5000 stays well under Postgres' 65535 bind limit.
 const INSERT_CHUNK_SIZE = 5000;
 const QUEUE_TX_TIMEOUT_MS = 60_000;
+const QUEUE_TX_MAX_WAIT_MS = 10_000;
 
 export interface RecordReminderSendResultInput {
   reminderId: string;
@@ -69,13 +70,14 @@ export class ParticipantReminderSendRepository {
         });
         if (marked.count === 0) throw new Error('Email is no longer sending');
       },
-      { timeout: QUEUE_TX_TIMEOUT_MS },
+      { timeout: QUEUE_TX_TIMEOUT_MS, maxWait: QUEUE_TX_MAX_WAIT_MS },
     );
   }
 
   /**
-   * The next drip batch. Stable order, so a batch whose publish was retried
-   * (crash before markPublished) is the same rows. Only for an email still
+   * The next drip batch. Stable order and a fixed limit, and no rows are added
+   * after the claim, so a retried take (commit failed after the publish) is the
+   * identical set of rows. Only for an email still
    * `sending`: a cancelled email's rows are never handed out.
    */
   async takeQueued(
@@ -132,8 +134,8 @@ export class ParticipantReminderSendRepository {
   }
 
   /** The email was cancelled mid-drip: unreleased rows are never sent. `pending` rows are already out. */
-  async cancelQueued(reminderId: string): Promise<void> {
-    await this.prisma.participantReminderSend.updateMany({
+  async cancelQueued(reminderId: string, db: Prisma.TransactionClient = this.prisma): Promise<void> {
+    await db.participantReminderSend.updateMany({
       where: { reminderId, status: REMINDER_SEND_STATUS.QUEUED },
       data: { status: REMINDER_SEND_STATUS.CANCELLED },
     });

@@ -35,6 +35,9 @@ const PROGRAM_SELECT = {
 } as const;
 
 const DRIP_TX_TIMEOUT_MS = 30_000;
+const TX_MAX_WAIT_MS = 10_000;
+// Shorter than the tx, so a broker outage fails inside it instead of publishing after a rollback.
+const PUBLISH_TIMEOUT_MS = 10_000;
 const PREPARE_FAILED = 'Could not prepare the recipients, please reschedule';
 
 /**
@@ -108,12 +111,12 @@ export class ParticipantReminderDispatchService {
     for (const id of await this.reminderRepo.findDueIds(now, MAX_REMINDERS_PER_TICK)) {
       await this.guarded('claim', id, () => this.claimAndQueue(id, now));
     }
-    let budget = DRIP_BATCH_SIZE;
+    // Every take is a full DRIP_BATCH_SIZE, so a retried take (failed commit) is
+    // identical and keeps its messageId. That fixes the budget in whole takes.
+    const tick = { published: 0 };
     for (const id of await this.reminderRepo.findSendingIds(MAX_REMINDERS_PER_TICK)) {
-      if (budget <= 0) break;
-      await this.guarded('drip', id, async () => {
-        budget -= await this.dripBatch(id, budget);
-      });
+      if (DRIP_BATCH_SIZE - tick.published < DRIP_BATCH_SIZE) break;
+      await this.guarded('drip', id, () => this.dripBatch(id, tick));
     }
   }
 
@@ -160,25 +163,25 @@ export class ParticipantReminderDispatchService {
     }
   }
 
-  /** Publishes up to `limit` queued rows of one email; returns how many went out. */
-  private async dripBatch(id: string, limit: number): Promise<number> {
-    return this.prisma.$transaction(
+  /** Publishes one full take of an email's queued rows; counts them against the tick as soon as they are emitted. */
+  private async dripBatch(id: string, tick: { published: number }): Promise<void> {
+    await this.prisma.$transaction(
       async (tx) => {
         const [locked] = await tx.$queryRaw<Array<{ status: string }>>`
           SELECT status FROM participant_reminders WHERE id = ${id}::uuid FOR UPDATE`;
-        if (locked?.status !== REMINDER_STATUS.SENDING) return 0; // cancelled while we waited
+        if (locked?.status !== REMINDER_STATUS.SENDING) return; // cancelled while we waited
 
         const reminder = await this.reminderRepo.findById(id, tx);
-        if (!reminder) return 0;
+        if (!reminder) return;
 
-        const batch = await this.sendRepo.takeQueued(id, limit, tx);
+        const batch = await this.sendRepo.takeQueued(id, DRIP_BATCH_SIZE, tx);
         if (batch.length === 0) {
           if (reminder.audienceCount === null) {
             await this.reminderRepo.markFailed(id, PREPARE_FAILED, tx);
           } else {
             await this.reminderRepo.markSent(id, await this.sendRepo.countNonCancelled(id, tx), tx);
           }
-          return 0;
+          return;
         }
 
         const program = await this.prisma.program.findUnique({
@@ -187,7 +190,8 @@ export class ParticipantReminderDispatchService {
         });
         if (!program) {
           await this.reminderRepo.markFailed(id, 'Program not found', tx);
-          return 0;
+          await this.sendRepo.cancelQueued(id, tx);
+          return;
         }
 
         const payload: ParticipantReminderDispatchPayload = {
@@ -210,11 +214,12 @@ export class ParticipantReminderDispatchService {
         // A publish failure throws, rolling back: rows stay queued and the next tick retries the same batch.
         await this.rabbitmqProducer.emit('reminder.participant.dispatch', payload, {
           messageId: buildBatchMessageId(id, participantIds),
+          timeout: PUBLISH_TIMEOUT_MS,
         });
+        tick.published += batch.length;
         await this.sendRepo.markPublished(id, participantIds, tx);
-        return batch.length;
       },
-      { timeout: DRIP_TX_TIMEOUT_MS },
+      { timeout: DRIP_TX_TIMEOUT_MS, maxWait: TX_MAX_WAIT_MS },
     );
   }
 }

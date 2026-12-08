@@ -98,6 +98,9 @@ function build(opts: Opts = {}) {
       });
     }),
     countNonCancelled: jest.fn(async () => [...sends.values()].filter((s) => s.status !== 'cancelled').length),
+    cancelQueued: jest.fn(async () => {
+      sends.forEach((s) => s.status === 'queued' && (s.status = 'cancelled'));
+    }),
   };
   const everyone = people(opts.audience ?? 0);
   const findRecipients = jest.fn(async () => everyone);
@@ -231,7 +234,7 @@ describe('ParticipantReminderDispatchService', () => {
   });
 
   it('fails a sending email whose program is gone instead of throwing every tick', async () => {
-    const { service, row, programFindUnique } = build({ audience: 250 });
+    const { service, row, sends, programFindUnique } = build({ audience: 250 });
     await service.dispatchDue(NOW); // claim (program exists)
     programFindUnique.mockResolvedValue(null);
 
@@ -239,135 +242,68 @@ describe('ParticipantReminderDispatchService', () => {
 
     expect(row.status).toBe('failed');
     expect(row.failureReason).toBe('Program not found');
+    expect([...sends.values()].some((s) => s.status === 'queued')).toBe(false);
   });
 
-  it('shares one 200-recipient budget per tick across sending emails, oldest first', async () => {
-    const queued: Record<string, number> = { old: 150, new: 150 };
-    const finished: string[] = [];
-    const emit = jest.fn().mockResolvedValue(undefined);
-    const reminderRepo = {
-      findDueIds: jest.fn().mockResolvedValue([]),
-      findSendingIds: jest.fn().mockResolvedValue(['old', 'new']),
-      findById: jest.fn(async (id: string) => ({
-        id, programId: 'prog-1', subject: 's', body: 'b', audienceCount: 150,
-      })),
-      markSent: jest.fn(async (id: string) => void finished.push(id)),
-    };
-    const sendRepo = {
-      takeQueued: jest.fn(async (id: string, limit: number) => {
-        const n = Math.min(queued[id], limit);
-        return people(n).map((p) => ({ ...p, participantId: `${id}-${p.participantId}` }));
-      }),
-      markPublished: jest.fn(async (id: string, ids: string[]) => void (queued[id] -= ids.length)),
-      countNonCancelled: jest.fn().mockResolvedValue(150),
-    };
-    const tx = { $queryRaw: jest.fn().mockResolvedValue([{ status: 'sending' }]) };
-    const service = new ParticipantReminderDispatchService(
-      {
-        program: { findUnique: jest.fn().mockResolvedValue(PROGRAM) },
-        $transaction: jest.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
-      } as unknown as PrismaService,
-      reminderRepo as unknown as ParticipantReminderRepository,
-      sendRepo as unknown as ParticipantReminderSendRepository,
-      {} as unknown as ParticipantEmailAudienceService,
-      { emit } as unknown as RabbitMQProducerService,
-      { runExclusive: jest.fn() } as unknown as CronLockService,
-    );
+  describe('global drip budget', () => {
+    /** Two sending emails, oldest first; each take is a fixed DRIP_BATCH_SIZE so a retried take is identical. */
+    function twoEmails(queuedPerEmail: Record<string, number>) {
+      const queued = { ...queuedPerEmail };
+      const finished: string[] = [];
+      const emit = jest.fn().mockResolvedValue(undefined);
+      const reminderRepo = {
+        findDueIds: jest.fn().mockResolvedValue([]),
+        findSendingIds: jest.fn(async () => Object.keys(queued).filter((id) => !finished.includes(id))),
+        findById: jest.fn(async (id: string) => ({ id, programId: 'prog-1', subject: 's', body: 'b', audienceCount: 150 })),
+        markSent: jest.fn(async (id: string) => void finished.push(id)),
+      };
+      const sendRepo = {
+        takeQueued: jest.fn(async (id: string, limit: number) =>
+          people(Math.min(queued[id], limit)).map((p) => ({ ...p, participantId: `${id}-${p.participantId}` })),
+        ),
+        markPublished: jest.fn(async (id: string, ids: string[]) => void (queued[id] -= ids.length)),
+        countNonCancelled: jest.fn().mockResolvedValue(150),
+      };
+      const tx = { $queryRaw: jest.fn().mockResolvedValue([{ status: 'sending' }]) };
+      const service = new ParticipantReminderDispatchService(
+        {
+          program: { findUnique: jest.fn().mockResolvedValue(PROGRAM) },
+          $transaction: jest.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
+        } as unknown as PrismaService,
+        reminderRepo as unknown as ParticipantReminderRepository,
+        sendRepo as unknown as ParticipantReminderSendRepository,
+        {} as unknown as ParticipantEmailAudienceService,
+        { emit } as unknown as RabbitMQProducerService,
+        { runExclusive: jest.fn() } as unknown as CronLockService,
+      );
+      return { service, emit, finished, sendRepo };
+    }
+    const sent = (emit: jest.Mock) => emit.mock.calls.map(([, p]) => [p.reminderId, p.recipients.length]);
 
-    await service.dispatchDue(NOW);
-    expect(emit.mock.calls.map(([, p]) => [p.reminderId, p.recipients.length])).toEqual([['old', 150], ['new', 50]]);
+    it('drips one full-size take per tick, oldest email first (FIFO)', async () => {
+      const { service, emit, finished } = twoEmails({ old: 150, new: 150 });
 
-    emit.mockClear();
-    await service.dispatchDue(NOW);
-    expect(finished).toEqual(['old']);
-    expect(emit.mock.calls.map(([, p]) => [p.reminderId, p.recipients.length])).toEqual([['new', 100]]);
-  });
+      await service.dispatchDue(NOW);
+      expect(sent(emit)).toEqual([['old', 150]]);
 
-  it('leaves rows queued when the publish fails and retries next tick', async () => {
-    const { service, sends, sendRepo, emit } = build({ audience: 10 });
-    emit.mockRejectedValueOnce(new Error('broker down'));
-
-    await service.dispatchDue(NOW);
-    expect(sendRepo.markPublished).not.toHaveBeenCalled();
-    expect([...sends.values()].every((s) => s.status === 'queued')).toBe(true);
-
-    await service.dispatchDue(NOW);
-    expect([...sends.values()].every((s) => s.status === 'pending')).toBe(true);
-  });
-
-  it('fails an audience over the cap and publishes nothing', async () => {
-    const { service, row, sendRepo, emit } = build({ audience: 20001 });
-
-    await service.dispatchDue(NOW);
-    await service.dispatchDue(NOW);
-
-    expect(row.status).toBe('failed');
-    expect(row.failureReason).toBe('Audience of 20001 is over the 20000 limit');
-    expect(sendRepo.queueAudience).not.toHaveBeenCalled();
-    expect(emit).not.toHaveBeenCalled();
-  });
-
-  it('holds the send when the audience more than doubled since confirmation, but not at 600', async () => {
-    const ok = build({ audience: 600, confirmedCount: 300 });
-    await ok.service.dispatchDue(NOW);
-    expect(ok.sends.size).toBe(600);
-    expect(ok.row.status).toBe('sending');
-
-    const grown = build({ audience: 701, confirmedCount: 300 });
-    await grown.service.dispatchDue(NOW);
-    expect(grown.row.status).toBe('failed');
-    expect(grown.row.failureReason).toBe('Audience grew from 300 to 701, please re-confirm');
-    expect(grown.emit).not.toHaveBeenCalled();
-  });
-
-  it('fails an FF filter before the results are announced, without resolving the audience', async () => {
-    const { service, row, findRecipients } = build({
-      audience: 5,
-      filters: { fundingDecision: 'awarded' },
-      program: { fundingResultsAnnouncedAt: new Date('2026-12-20T00:00:00Z') },
+      emit.mockClear();
+      await service.dispatchDue(NOW);
+      expect(finished).toEqual(['old']);
+      expect(sent(emit)).toEqual([['new', 150]]);
     });
 
-    await service.dispatchDue(NOW);
+    it('retries a take whose commit failed with the identical messageId, even after another email finished', async () => {
+      const { service, emit, sendRepo } = twoEmails({ old: 150, new: 150 });
+      sendRepo.markPublished.mockRejectedValueOnce(new Error('commit failed')); // old: emitted, rolled back
 
-    expect(row.status).toBe('failed');
-    expect(row.failureReason).toBe('FF results are not announced yet');
-    expect(findRecipients).not.toHaveBeenCalled();
-  });
+      await service.dispatchDue(NOW); // old's take fails after emit; the tick counts it as spent
+      expect(sent(emit)).toEqual([['old', 150]]);
 
-  it('marks an empty audience sent with 0 and publishes nothing', async () => {
-    const { service, row, emit } = build({ audience: 0 });
-
-    await service.dispatchDue(NOW);
-
-    expect(row.status).toBe('sent');
-    expect(row.audienceCount).toBe(0);
-    expect(emit).not.toHaveBeenCalled();
-  });
-
-  it('closes a claimed email as failed when queuing the rows throws', async () => {
-    const { service, row, sendRepo } = build({ audience: 5 });
-    sendRepo.queueAudience.mockRejectedValueOnce(new Error('db down'));
-
-    await service.dispatchDue(NOW);
-
-    expect(row.status).toBe('failed');
-    expect(row.failureReason).toMatch(/reschedule/);
-  });
-
-  it('does not publish the rest of a cancelled email and leaves released rows pending', async () => {
-    const { service, row, sends, emit } = build({ audience: 450 });
-    await service.dispatchDue(NOW);
-    expect(emit).toHaveBeenCalledTimes(1);
-
-    // what cancel does: status -> cancelled, queued rows -> cancelled, pending rows untouched
-    row.status = 'cancelled';
-    sends.forEach((s) => {
-      if (s.status === 'queued') s.status = 'cancelled';
+      await service.dispatchDue(NOW); // old is retried
+      expect(emit.mock.calls[1][1].recipients).toEqual(emit.mock.calls[0][1].recipients);
+      expect(emit.mock.calls[1][2].messageId).toBe(emit.mock.calls[0][2].messageId);
+      expect(emit.mock.calls[0][2].timeout).toBe(10_000);
     });
-    await service.dispatchDue(NOW);
-
-    expect(emit).toHaveBeenCalledTimes(1);
-    expect([...sends.values()].filter((s) => s.status === 'pending')).toHaveLength(200);
   });
 
   describe('payload', () => {

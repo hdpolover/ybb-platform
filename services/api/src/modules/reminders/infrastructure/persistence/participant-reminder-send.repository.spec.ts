@@ -45,7 +45,7 @@ describe('ParticipantReminderSendRepository', () => {
     await repo.queueAudience('rem-1', 'prog-1', recipientsOf(5001));
 
     expect(transaction).toHaveBeenCalledTimes(1);
-    expect(transaction.mock.calls[0][1]).toEqual({ timeout: 60_000 });
+    expect(transaction.mock.calls[0][1]).toEqual({ timeout: 60_000, maxWait: 10_000 });
     expect(deleteMany).toHaveBeenCalledWith({ where: { reminderId: 'rem-1', status: 'queued' } });
     expect(deleteMany.mock.invocationCallOrder[0]).toBeLessThan(sendMock.createMany.mock.invocationCallOrder[0]);
     expect(sendMock.createMany).toHaveBeenCalledTimes(2);
