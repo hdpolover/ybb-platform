@@ -306,6 +306,105 @@ describe('ParticipantReminderDispatchService', () => {
     });
   });
 
+  it('leaves rows queued when the publish fails and retries next tick', async () => {
+    const { service, sends, sendRepo, emit } = build({ audience: 10 });
+    emit.mockRejectedValueOnce(new Error('broker down'));
+
+    await service.dispatchDue(NOW);
+    expect(sendRepo.markPublished).not.toHaveBeenCalled();
+    expect([...sends.values()].every((s) => s.status === 'queued')).toBe(true);
+
+    await service.dispatchDue(NOW);
+    expect([...sends.values()].every((s) => s.status === 'pending')).toBe(true);
+  });
+
+  it('fails an audience over the cap and publishes nothing', async () => {
+    const { service, row, sendRepo, emit } = build({ audience: 20001 });
+
+    await service.dispatchDue(NOW);
+    await service.dispatchDue(NOW);
+
+    expect(row.status).toBe('failed');
+    expect(row.failureReason).toBe('Audience of 20001 is over the 20000 limit');
+    expect(sendRepo.queueAudience).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('holds the send when the audience more than doubled since confirmation, but not at 600', async () => {
+    const ok = build({ audience: 600, confirmedCount: 300 });
+    await ok.service.dispatchDue(NOW);
+    expect(ok.sends.size).toBe(600);
+    expect(ok.row.status).toBe('sending');
+
+    const grown = build({ audience: 701, confirmedCount: 300 });
+    await grown.service.dispatchDue(NOW);
+    expect(grown.row.status).toBe('failed');
+    expect(grown.row.failureReason).toBe('Audience grew from 300 to 701, please re-confirm');
+    expect(grown.emit).not.toHaveBeenCalled();
+  });
+
+  it('fails an FF filter before the results are announced, without resolving the audience', async () => {
+    const { service, row, findRecipients } = build({
+      audience: 5,
+      filters: { fundingDecision: 'awarded' },
+      program: { fundingResultsAnnouncedAt: new Date('2026-12-20T00:00:00Z') },
+    });
+
+    await service.dispatchDue(NOW);
+
+    expect(row.status).toBe('failed');
+    expect(row.failureReason).toBe('FF results are not announced yet');
+    expect(findRecipients).not.toHaveBeenCalled();
+  });
+
+  it('marks an empty audience sent with 0 and publishes nothing', async () => {
+    const { service, row, emit } = build({ audience: 0 });
+
+    await service.dispatchDue(NOW);
+
+    expect(row.status).toBe('sent');
+    expect(row.audienceCount).toBe(0);
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('closes a claimed email as failed when queuing the rows throws', async () => {
+    const { service, row, sendRepo } = build({ audience: 5 });
+    sendRepo.queueAudience.mockRejectedValueOnce(new Error('db down'));
+
+    await service.dispatchDue(NOW);
+
+    expect(row.status).toBe('failed');
+    expect(row.failureReason).toBe('Could not prepare the recipients, please reschedule');
+  });
+
+  it('does not publish the rest of a cancelled email and leaves released rows pending', async () => {
+    const { service, row, sends, emit, sendRepo } = build({ audience: 450 });
+    await service.dispatchDue(NOW);
+    expect(emit).toHaveBeenCalledTimes(1);
+
+    // what cancel does: status -> cancelled, queued rows -> cancelled, pending rows untouched
+    row.status = 'cancelled';
+    sends.forEach((s) => {
+      if (s.status === 'queued') s.status = 'cancelled';
+    });
+    await service.dispatchDue(NOW);
+
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(sendRepo.markPublished).toHaveBeenCalledTimes(1);
+    expect([...sends.values()].filter((s) => s.status === 'pending')).toHaveLength(200);
+    expect([...sends.values()].filter((s) => s.status === 'cancelled')).toHaveLength(250);
+  });
+
+
+  it('applies no growth check when confirmedCount is null (older row)', async () => {
+    const { service, row, sends } = build({ audience: 5000, confirmedCount: null });
+
+    await service.dispatchDue(NOW);
+
+    expect(row.status).toBe('sending');
+    expect(sends.size).toBe(5000);
+  });
+
   describe('payload', () => {
     const payloadOf = async (opts: Opts) => {
       const { service, emit } = build({ audience: 1, ...opts });

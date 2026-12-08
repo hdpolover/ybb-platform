@@ -31,8 +31,9 @@ export class ParticipantReminderSendRepository {
   ) {}
 
   /**
-   * Claim-time write, ONE transaction: drop leftover `queued` rows from any older
-   * failed claim, insert every recipient as `queued`, and set the email's
+   * Claim-time write, ONE transaction: drop leftover `queued` and `cancelled` rows from any
+   * older failed claim (a cancel on the program-missing path leaves the latter, and a rescheduled
+   * email must re-include those people), insert every recipient as `queued`, and set the email's
    * audienceCount. audienceCount is what tells the drip that queuing finished;
    * the write is guarded on `sending`, so an email cancelled meanwhile matches
    * nothing, we throw, and everything rolls back. A crash or a failing chunk
@@ -49,7 +50,7 @@ export class ParticipantReminderSendRepository {
     await this.prisma.$transaction(
       async (tx) => {
         await tx.participantReminderSend.deleteMany({
-          where: { reminderId, status: REMINDER_SEND_STATUS.QUEUED },
+          where: { reminderId, status: { in: [REMINDER_SEND_STATUS.QUEUED, REMINDER_SEND_STATUS.CANCELLED] } },
         });
         for (let i = 0; i < recipients.length; i += INSERT_CHUNK_SIZE) {
           await tx.participantReminderSend.createMany({

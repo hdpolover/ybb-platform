@@ -46,7 +46,9 @@ describe('ParticipantReminderSendRepository', () => {
 
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(transaction.mock.calls[0][1]).toEqual({ timeout: 60_000, maxWait: 10_000 });
-    expect(deleteMany).toHaveBeenCalledWith({ where: { reminderId: 'rem-1', status: 'queued' } });
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: { reminderId: 'rem-1', status: { in: ['queued', 'cancelled'] } },
+    });
     expect(deleteMany.mock.invocationCallOrder[0]).toBeLessThan(sendMock.createMany.mock.invocationCallOrder[0]);
     expect(sendMock.createMany).toHaveBeenCalledTimes(2);
     const [first] = sendMock.createMany.mock.calls[0];

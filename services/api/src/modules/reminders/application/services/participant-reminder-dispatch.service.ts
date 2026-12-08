@@ -115,7 +115,7 @@ export class ParticipantReminderDispatchService {
     // identical and keeps its messageId. That fixes the budget in whole takes.
     const tick = { published: 0 };
     for (const id of await this.reminderRepo.findSendingIds(MAX_REMINDERS_PER_TICK)) {
-      if (DRIP_BATCH_SIZE - tick.published < DRIP_BATCH_SIZE) break;
+      if (tick.published > 0) break;
       await this.guarded('drip', id, () => this.dripBatch(id, tick));
     }
   }
