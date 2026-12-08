@@ -6,6 +6,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   Max,
   MaxLength,
@@ -59,6 +60,9 @@ export class CreateParticipantReminderDto extends PreviewParticipantEmailDto {
 
   /** Required to schedule an audience over LARGE_AUDIENCE_THRESHOLD. */
   @IsOptional() @IsBoolean() acknowledgedLargeAudience?: boolean;
+
+  /** Idempotency key, one per composer session: a retried create returns the saved email instead of a second one. */
+  @IsOptional() @IsUUID() clientRequestId?: string;
 }
 
 export class UpdateParticipantReminderDto {
@@ -128,6 +132,8 @@ export class ParticipantReminderResponseDto {
   /** Why a `failed` email failed (e.g. held for audience growth). */
   failureReason: string | null;
   createdAt: Date;
+  /** Null when the author's admin profile no longer exists. */
+  createdBy: { id: string; name: string } | null;
   summary: ParticipantReminderSendSummaryDto;
 }
 
@@ -137,7 +143,14 @@ export class ParticipantReminderDetailResponseDto extends ParticipantReminderRes
    * The UI must not render a bare "0 sent" for a reminder that never ran.
    */
   hasSendLog: boolean;
+  /** @deprecated Kept empty for one release so the pre-paging dashboard degrades to an empty table. */
   recipients: ParticipantReminderSendResponseDto[];
+}
+
+/** One page of GET :programId/reminders/:id/recipients (the interceptor turns `items` into data + meta). */
+export class ParticipantReminderRecipientsPageDto {
+  items: ParticipantReminderSendResponseDto[];
+  meta: ParticipantReminderListMetaDto;
 }
 
 export class ReminderAudienceMemberDto {

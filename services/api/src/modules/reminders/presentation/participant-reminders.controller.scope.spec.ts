@@ -36,6 +36,7 @@ describe('ParticipantRemindersController scope enforcement (real AdminScopeGuard
     ['POST preview', p.previewMessage],
     ['GET list', p.list],
     ['GET :id', p.get],
+    ['GET :id/recipients', p.getRecipients],
     ['POST create', p.create],
     ['PUT :id', p.update],
     ['POST :id/cancel', p.cancel],
@@ -86,6 +87,7 @@ describe('ParticipantRemindersController permissions: writes need participants:w
     ['POST preview', p.previewMessage],
     ['GET list', p.list],
     ['GET :id', p.get],
+    ['GET :id/recipients', p.getRecipients],
   ];
   const withRole = (permissions: string[]) => ({ ...ASSIGNED_ADMIN, role: { name: 'Scoped', permissions } });
   const context = (handler: (...args: never[]) => unknown) =>

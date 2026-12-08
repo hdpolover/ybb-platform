@@ -4,7 +4,8 @@ import {
   ParticipantReminderSendSummaryDto,
 } from '../dto/participant-reminder.dto';
 
-export type ReminderRow = Omit<ParticipantReminderResponseDto, 'summary' | 'status' | 'filters'> & {
+export type ReminderRow = Omit<ParticipantReminderResponseDto, 'summary' | 'status' | 'filters' | 'createdBy'> & {
+  createdBy: string;
   status: string;
   filters: unknown;
   updatedAt: Date;
@@ -22,6 +23,7 @@ export const EMPTY_SUMMARY: ParticipantReminderSendSummaryDto = {
 export function toResponse(
   reminder: ReminderRow,
   summary: ParticipantReminderSendSummaryDto,
+  authorNames: ReadonlyMap<string, string> = new Map(),
 ): ParticipantReminderResponseDto {
   return {
     id: reminder.id,
@@ -38,6 +40,9 @@ export function toResponse(
     confirmedCount: reminder.confirmedCount,
     failureReason: reminder.failureReason,
     createdAt: reminder.createdAt,
+    createdBy: authorNames.has(reminder.createdBy)
+      ? { id: reminder.createdBy, name: authorNames.get(reminder.createdBy) as string }
+      : null,
     summary,
   };
 }

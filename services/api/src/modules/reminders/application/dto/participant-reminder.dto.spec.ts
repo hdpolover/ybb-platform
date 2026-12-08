@@ -30,6 +30,14 @@ describe('participant email DTOs through the global ValidationPipe', () => {
     await expect(create({ ...valid, ...patch })).rejects.toBeInstanceOf(BadRequestException);
   });
 
+  it('create takes an optional UUID clientRequestId; update rejects it', async () => {
+    await expect(create({ ...valid, clientRequestId: '11111111-1111-4111-8111-111111111111' })).resolves.toBeDefined();
+    await expect(create({ ...valid, clientRequestId: 'not-a-uuid' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      pipe.transform({ clientRequestId: '11111111-1111-4111-8111-111111111111' }, meta(UpdateParticipantReminderDto)),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
   it('update accepts a partial body and rejects a bad nested filter', async () => {
     await expect(pipe.transform({ subject: 'x' }, meta(UpdateParticipantReminderDto))).resolves.toBeDefined();
     await expect(pipe.transform({ filters: { status: 'bogus' } }, meta(UpdateParticipantReminderDto))).rejects.toBeInstanceOf(BadRequestException);

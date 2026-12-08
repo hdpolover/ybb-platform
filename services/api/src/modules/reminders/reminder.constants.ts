@@ -33,6 +33,8 @@ export const REMINDER_SEND_STATUS = {
   CANCELLED: 'cancelled',
 } as const;
 
+export const REMINDER_SEND_STATUS_VALUES: readonly string[] = Object.values(REMINDER_SEND_STATUS);
+
 export type ReminderSendStatus =
   (typeof REMINDER_SEND_STATUS)[keyof typeof REMINDER_SEND_STATUS];
 
@@ -57,6 +59,8 @@ export const REMINDER_AUDIENCE_PREVIEW_LIMIT = 200;
 /** Defaults/caps for GET :programId/reminders pagination. */
 export const REMINDER_LIST_DEFAULT_LIMIT = 20;
 export const REMINDER_LIST_MAX_LIMIT = 100;
+/** GET :programId/reminders/:id/recipients (the delivery log); same max as the list. */
+export const REMINDER_RECIPIENTS_DEFAULT_LIMIT = 50;
 
 /** Hard cap on recipients per email; larger audiences must be narrowed by filters. */
 export const MAX_EMAIL_RECIPIENTS = 20000;

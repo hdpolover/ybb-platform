@@ -27,6 +27,7 @@ export interface CreateReminderData extends UpdateReminderData {
   scheduledAt: Date | null;
   status: ReminderStatus;
   createdBy: string;
+  clientRequestId?: string;
 }
 
 export interface FindByProgramParams {
@@ -67,6 +68,21 @@ export class ParticipantReminderRepository {
 
   async findById(id: string, db: Prisma.TransactionClient = this.prisma) {
     return db.participantReminder.findUnique({ where: { id } });
+  }
+
+  async findByClientRequestId(clientRequestId: string) {
+    return this.prisma.participantReminder.findUnique({ where: { clientRequestId } });
+  }
+
+  /** created_by holds users.id (the JWT subject), so authors resolve through admins.user_id. One query for any number of rows. */
+  async findAuthorNames(userIds: string[]): Promise<Map<string, string>> {
+    const ids = [...new Set(userIds)];
+    if (ids.length === 0) return new Map();
+    const admins = await this.prisma.admin.findMany({
+      where: { userId: { in: ids } },
+      select: { userId: true, fullName: true },
+    });
+    return new Map(admins.map((admin) => [admin.userId, admin.fullName]));
   }
 
   async create(data: CreateReminderData) {
