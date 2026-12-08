@@ -23,6 +23,7 @@ import { PAYMENT_BADGE, STATUS_BADGE, STATUS_LABEL } from "@/lib/application-bad
 import { getFfResultsHiddenNotice } from "@/lib/ff-results-notice";
 import { saveParticipantNav } from "@/lib/participant-nav";
 import { FfResultBadge, FfResultBulkAction } from "@/app/components/participants/FfResult";
+import { EmailTheseLink } from "@/app/components/participants/EmailTheseLink";
 import { ParticipantFilters, type ParticipantFilterPatch } from "@/app/components/participants/ParticipantFilters";
 import { participantsFilterParsers, toApplicationFilters } from "@/app/components/participants/participant-filters";
 import { useProgramWriteAccess } from "@/app/hooks/useProgramWriteAccess";
@@ -225,6 +226,7 @@ export default function ParticipantsPage() {
               <ArrowDownTrayIcon className="h-3.5 w-3.5" />
               {exporting ? "Exporting..." : "Export Excel"}
             </button>
+            <EmailTheseLink programId={params.programId} filters={filters} />
           </div>
         </div>
 

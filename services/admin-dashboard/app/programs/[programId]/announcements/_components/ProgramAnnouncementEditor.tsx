@@ -102,7 +102,6 @@ function AnnouncementEditorForm({ mode }: { mode: EditorMode }) {
   const [tagsInput, setTagsInput] = useState("");
   const [imageUrl, setImageUrl] = useState("");
   const [publishDate, setPublishDate] = useState(() => toDateTimeLocalValue(new Date()));
-  const [sendEmail, setSendEmail] = useState(false);
   const [isPinned, setIsPinned] = useState(false);
   const [isActive, setIsActive] = useState(true);
   const [imageUploading, setImageUploading] = useState(false);
@@ -190,7 +189,6 @@ function AnnouncementEditorForm({ mode }: { mode: EditorMode }) {
         setTagsInput((data.tags ?? []).join(", "));
         setImageUrl(data.imageUrl ?? "");
         setPublishDate(toDateTimeLocalValue(data.publishDate));
-        setSendEmail(data.sendEmail);
         setIsPinned(data.isPinned);
         setIsActive(data.isActive);
         setLoaded(true);
@@ -279,7 +277,6 @@ function AnnouncementEditorForm({ mode }: { mode: EditorMode }) {
         category: normalizeOptionalString(category),
         targetAudience,
         tags: parseTagInput(tagsInput),
-        sendEmail,
         isPinned,
         imageUrl: mode === "edit" ? normalizedImageUrl ?? null : normalizedImageUrl,
         publishDate: dateTimeLocalToIsoString(publishDate) ?? new Date().toISOString(),
@@ -325,7 +322,6 @@ function AnnouncementEditorForm({ mode }: { mode: EditorMode }) {
     params.id,
     resolvedProgramId,
     router,
-    sendEmail,
     slug,
     tagsInput,
     targetAudience,
@@ -605,15 +601,6 @@ function AnnouncementEditorForm({ mode }: { mode: EditorMode }) {
                 className="h-3.5 w-3.5 rounded border-zinc-300"
               />
               <span className="text-[11px] font-medium text-zinc-700">Pin to top</span>
-            </label>
-            <label className="flex cursor-pointer items-center gap-2.5">
-              <input
-                type="checkbox"
-                checked={sendEmail}
-                onChange={(event) => setSendEmail(event.target.checked)}
-                className="h-3.5 w-3.5 rounded border-zinc-300"
-              />
-              <span className="text-[11px] font-medium text-zinc-700">Send email notification</span>
             </label>
           </section>
 

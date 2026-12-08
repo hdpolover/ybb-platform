@@ -1,7 +1,6 @@
 // services/admin-dashboard/app/components/participants/ProfileHeader.tsx
 import React from "react";
 import { EnvelopeIcon, MapPinIcon, PhoneIcon } from "@heroicons/react/24/outline";
-import { SendEmailButton } from "./SendEmailButton";
 import { CopySummaryButton } from "./CopySummaryButton";
 import { InvalidPhoneFlag } from "./InvalidPhoneFlag";
 import type { ProfileSummaryFields } from "@/lib/profile-summary";
@@ -127,7 +126,6 @@ export function ProfileHeader({ data, summary }: { data: ProfileHeaderData; summ
         </div>
 
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <SendEmailButton email={data.email} />
           <CopySummaryButton fields={summary} />
         </div>
       </div>
