@@ -1,5 +1,6 @@
 // src/modules/reminders/application/services/participant-reminder.service.ts
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { isDeepStrictEqual } from 'node:util';
 import { Prisma } from '@prisma/client';
 import { ApplicationFilters } from '@modules/applications/infrastructure/persistence/application-filters';
 import { readPersonalDataField } from '@modules/portal/application/services/loa-render-data.service';
@@ -127,6 +128,7 @@ export class ParticipantReminderService {
       // to an empty audience has none either, and audienceCount === 0 is what
       // distinguishes those two in the UI.
       hasSendLog: summary.total > 0,
+      recipients: [],
     };
   }
 
@@ -138,7 +140,10 @@ export class ParticipantReminderService {
   ): Promise<ParticipantReminderRecipientsPageDto> {
     await this.assertReminderInProgram(programId, reminderId);
     const { page, limit } = clampPaging(query, REMINDER_RECIPIENTS_DEFAULT_LIMIT);
-    const status = query.status && REMINDER_SEND_STATUS_VALUES.includes(query.status) ? query.status : undefined;
+    const status = query.status || undefined;
+    if (status && !REMINDER_SEND_STATUS_VALUES.includes(status)) {
+      throw new BadRequestException(`status must be one of: ${REMINDER_SEND_STATUS_VALUES.join(', ')}`);
+    }
 
     const { rows, total } = await this.sendRepo.findPageByReminder(reminderId, { page, limit, status });
     return {
@@ -156,7 +161,7 @@ export class ParticipantReminderService {
     const key = dto.clientRequestId;
     if (key) {
       const prior = await this.reminderRepo.findByClientRequestId(key);
-      if (prior) return this.replayCreate(programId, prior);
+      if (prior) return this.replayCreate(programId, prior, dto);
     }
     const schedule = await planScheduleChange(this.audience, program, null, dto.filters, true, dto);
 
@@ -176,7 +181,7 @@ export class ParticipantReminderService {
       if (!key || !(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error;
       const winner = await this.reminderRepo.findByClientRequestId(key);
       if (!winner) throw error;
-      return this.replayCreate(programId, winner);
+      return this.replayCreate(programId, winner, dto);
     }
 
     return this.respond(reminder, EMPTY_SUMMARY);
@@ -244,10 +249,21 @@ export class ParticipantReminderService {
     return toResponse(reminder, summary, await this.reminderRepo.findAuthorNames([reminder.createdBy]));
   }
 
-  /** The key already saved an email: same program returns it as-is; another program's key is a client bug, not ours to reveal. */
-  private async replayCreate(programId: string, existing: ReminderRow) {
+  /**
+   * The key already saved an email: same program and same content returns it as-is. Another
+   * program's key is a client bug; changed content must not be silently swallowed by the old row.
+   */
+  private async replayCreate(programId: string, existing: ReminderRow, dto: CreateParticipantReminderDto) {
     if (existing.programId !== programId) {
       throw new ConflictException('This request id was already used for another program.');
+    }
+    const sameContent =
+      existing.subject === dto.subject &&
+      existing.body === sanitizeReminderBody(dto.body) &&
+      // JSON round trip normalises the DTO instance (drops undefined keys) to what was stored.
+      isDeepStrictEqual(existing.filters ?? {}, JSON.parse(JSON.stringify(dto.filters)));
+    if (!sameContent) {
+      throw new ConflictException('This email was already saved from this window. Close it and check the Emails list.');
     }
     const summaries = await this.summariesFor([existing.id]);
     return this.respond(existing, summaries.get(existing.id) ?? EMPTY_SUMMARY);

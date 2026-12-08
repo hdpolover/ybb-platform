@@ -1,18 +1,18 @@
 // src/modules/reminders/application/services/participant-reminder.service.log.spec.ts
 // Detail, paged delivery log and create idempotency of ParticipantReminderService.
 import { Prisma } from '@prisma/client';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { base, build, row } from './participant-reminder.service.test-kit';
 
 describe('ParticipantReminderService (detail, delivery log, idempotent create)', () => {
   describe('get', () => {
-    it('returns the summary and hasSendLog, no recipients array', async () => {
+    it('returns the summary and hasSendLog, with recipients kept as an empty array', async () => {
       const { service } = build();
 
       const detail = await service.get('prog-1', 'rem-1');
 
       expect(detail).toEqual(expect.objectContaining({ hasSendLog: false, createdBy: { id: 'user-1', name: 'Ada Admin' } }));
-      expect(detail).not.toHaveProperty('recipients');
+      expect(detail.recipients).toEqual([]); // deprecated, kept empty so the pre-paging dashboard does not crash
     });
   });
 
@@ -45,14 +45,14 @@ describe('ParticipantReminderService (detail, delivery log, idempotent create)',
       expect(findPageByReminder).toHaveBeenNthCalledWith(2, 'rem-1', { page: 1, limit: 100, status: undefined });
     });
 
-    it('passes a valid send status through and drops a bogus one', async () => {
+    it('passes a valid send status through and 400s a bogus one without querying', async () => {
       const { service, findPageByReminder } = build();
 
       await service.getRecipients('prog-1', 'rem-1', { status: 'failed' });
-      await service.getRecipients('prog-1', 'rem-1', { status: 'bogus' });
+      await expect(service.getRecipients('prog-1', 'rem-1', { status: 'bogus' })).rejects.toBeInstanceOf(BadRequestException);
 
-      expect(findPageByReminder).toHaveBeenNthCalledWith(1, 'rem-1', expect.objectContaining({ status: 'failed' }));
-      expect(findPageByReminder).toHaveBeenNthCalledWith(2, 'rem-1', expect.objectContaining({ status: undefined }));
+      expect(findPageByReminder).toHaveBeenCalledTimes(1);
+      expect(findPageByReminder).toHaveBeenCalledWith('rem-1', expect.objectContaining({ status: 'failed' }));
     });
 
     it("404s for another program's email without reading its log", async () => {
@@ -77,11 +77,24 @@ describe('ParticipantReminderService (detail, delivery log, idempotent create)',
 
     it('returns the saved email for a repeated key in the same program, creating nothing', async () => {
       const { service, create, findByClientRequestId } = build();
-      findByClientRequestId.mockResolvedValue(row({ id: 'saved-1' }));
+      findByClientRequestId.mockResolvedValue(row({ id: 'saved-1', subject: 'S', body: '<p>B</p>' }));
 
       const result = await service.create('prog-1', { ...base, clientRequestId: KEY }, 'user-1');
 
       expect(result.id).toBe('saved-1');
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('409s a repeated key whose subject, body or filters changed, rather than returning the old row', async () => {
+      const { service, create, findByClientRequestId } = build();
+      findByClientRequestId.mockResolvedValue(row({ subject: base.subject, body: '<p>B</p>', filters: {} }));
+
+      for (const change of [{ subject: 'Other' }, { body: '<p>Other</p>' }, { filters: { status: 'submitted' as never } }]) {
+        await expect(
+          service.create('prog-1', { ...base, ...change, clientRequestId: KEY }, 'user-1'),
+        ).rejects.toThrow('already saved from this window');
+      }
+      await expect(service.create('prog-1', { ...base, clientRequestId: KEY }, 'user-1')).resolves.toBeDefined();
       expect(create).not.toHaveBeenCalled();
     });
 
@@ -98,7 +111,7 @@ describe('ParticipantReminderService (detail, delivery log, idempotent create)',
     it('returns the winner when a parallel retry trips the unique index (P2002)', async () => {
       const { service, create, findByClientRequestId } = build();
       create.mockRejectedValue(new Prisma.PrismaClientKnownRequestError('dup', { code: 'P2002', clientVersion: 'x' }));
-      findByClientRequestId.mockResolvedValueOnce(null).mockResolvedValueOnce(row({ id: 'winner' }));
+      findByClientRequestId.mockResolvedValueOnce(null).mockResolvedValueOnce(row({ id: 'winner', subject: 'S', body: '<p>B</p>' }));
 
       const result = await service.create('prog-1', { ...base, clientRequestId: KEY }, 'user-1');
 
