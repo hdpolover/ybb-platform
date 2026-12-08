@@ -198,4 +198,37 @@ describe("EmailComposer", () => {
     fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Hello again" } });
     expect(screen.queryByText("Subject for Ayu")).not.toBeInTheDocument();
   });
+
+  it("sends the same clientRequestId on a retry of the same session, and none on update", async () => {
+    api.audience.mockResolvedValue(audienceOf(300));
+    api.create.mockRejectedValueOnce(new Error("network")).mockResolvedValue({});
+    renderComposer();
+    await goToSendStep();
+    const send = screen.getByRole("button", { name: /schedule email|send now/i });
+    fireEvent.click(send);
+    await waitFor(() => expect(api.create).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByRole("button", { name: /schedule email|send now/i }));
+    await waitFor(() => expect(api.create).toHaveBeenCalledTimes(2));
+
+    const [first, second] = api.create.mock.calls.map((call) => call[1].clientRequestId);
+    expect(first).toMatch(/^[0-9a-f-]{36}$/);
+    expect(second).toBe(first);
+  });
+
+  it("does not send clientRequestId when editing", async () => {
+    api.audience.mockResolvedValue(audienceOf(300));
+    api.update.mockResolvedValue({});
+    const reminder = { id: "r1", subject: "S", body: "<p>B</p>", filters: {}, scheduledAt: null, status: "draft" };
+    renderComposer(true, { reminder: reminder as never, startStep: 2 });
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    await waitFor(() => expect(api.update).toHaveBeenCalled());
+    expect(api.update.mock.calls[0][2]).not.toHaveProperty("clientRequestId");
+  });
+
+  it("keeps Preview disabled when the editor was emptied to <p></p>", () => {
+    renderComposer(true, { startStep: 1 });
+    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Hello" } });
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "<p></p>" } });
+    expect(screen.getByRole("button", { name: "Preview with real data" })).toBeDisabled();
+  });
 });

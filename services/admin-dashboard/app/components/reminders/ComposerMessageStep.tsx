@@ -9,6 +9,7 @@ import { Button } from "@/src/ui/button";
 import { Input } from "@/src/ui/input";
 import { Label } from "@/src/ui/label";
 import { sanitizeHtml } from "@/lib/sanitize-html";
+import { hasContent } from "./email-html";
 import {
   previewParticipantReminder,
   uploadProgramAnnouncementAsset,
@@ -103,7 +104,7 @@ export function ComposerMessageStep({
       </div>
 
       <div className="space-y-2">
-        <Button size="sm" variant="outline" onClick={() => void handlePreview()} loading={previewing} disabled={previewing || !subject.trim() || !body.trim()}>
+        <Button size="sm" variant="outline" onClick={() => void handlePreview()} loading={previewing} disabled={previewing || !subject.trim() || !hasContent(body)}>
           Preview with real data
         </Button>
         {preview && (

@@ -5193,6 +5193,8 @@ export type ParticipantReminder = {
   /** Why a `failed` email failed; null otherwise. */
   failureReason: string | null;
   createdAt: string;
+  /** Null when the author's admin profile no longer exists. */
+  createdBy: { id: string; name: string } | null;
   summary: ParticipantReminderSendSummary;
 };
 
@@ -5211,7 +5213,6 @@ export type ParticipantReminderRecipientSend = {
 export type ParticipantReminderDetail = ParticipantReminder & {
   /** False before dispatch, and for a reminder that fanned out to nobody. */
   hasSendLog: boolean;
-  recipients: ParticipantReminderRecipientSend[];
 };
 
 /**
@@ -5250,10 +5251,12 @@ export type CreateParticipantReminderInput = {
   expectedCount?: number;
   /** Required by the API when the audience is over 1,000. */
   acknowledgedLargeAudience?: boolean;
+  /** One UUID per composer session: a retried create returns the saved email instead of a second one. */
+  clientRequestId?: string;
 };
 
 export type UpdateParticipantReminderInput = Partial<
-  Omit<CreateParticipantReminderInput, "scheduledAt">
+  Omit<CreateParticipantReminderInput, "scheduledAt" | "clientRequestId">
 > & {
   /** A datetime (re)schedules; `null` returns it to a draft. */
   scheduledAt?: string | null;
@@ -5306,6 +5309,22 @@ export function getParticipantReminder(
   id: string,
 ): Promise<ParticipantReminderDetail> {
   return request<ParticipantReminderDetail>(`/programs/${programId}/reminders/${id}`);
+}
+
+/** One page of an email's delivery log. */
+export function listParticipantReminderRecipients(
+  programId: string,
+  id: string,
+  params?: { page?: number; limit?: number; status?: ParticipantReminderRecipientSend["status"] },
+): Promise<Paginated<ParticipantReminderRecipientSend>> {
+  const q = new URLSearchParams();
+  if (params?.page) q.set("page", String(params.page));
+  if (params?.limit) q.set("limit", String(params.limit));
+  if (params?.status) q.set("status", params.status);
+  const qs = q.toString();
+  return requestPaginated<ParticipantReminderRecipientSend>(
+    `/programs/${programId}/reminders/${id}/recipients${qs ? `?${qs}` : ""}`,
+  );
 }
 
 export function createParticipantReminder(

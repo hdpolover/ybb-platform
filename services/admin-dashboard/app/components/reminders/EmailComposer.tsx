@@ -30,6 +30,7 @@ import {
 } from "@/app/components/participants/participant-filters";
 import { ReminderAudienceCard } from "./ReminderAudienceCard";
 import { ComposerMessageStep } from "./ComposerMessageStep";
+import { hasContent } from "./email-html";
 import { ComposerSendStep, LARGE_AUDIENCE, MAX_AUDIENCE, type SendMode } from "./ComposerSendStep";
 import { defaultScheduleInputValue, formatWib, fromWibInputValue, toWibInputValue } from "./wib-time";
 
@@ -54,7 +55,6 @@ interface EmailComposerProps {
 type AudienceResult = { key: string; data?: ReminderAudiencePreview; error?: string };
 
 const errorMessage = (err: unknown) => (err instanceof Error ? err.message : "An unexpected error occurred");
-const hasContent = (html: string) => /<img\b/i.test(html) || html.replace(/<[^>]*>|&nbsp;/g, "").trim().length > 0;
 
 export function EmailComposer({
   programId,
@@ -87,6 +87,8 @@ export function EmailComposer({
   // `refresh` forces a re-fetch of the audience after a 409 with unchanged filters.
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<AudienceResult | null>(null);
+  // Same key on every send attempt of this composer session, so a retry after a dropped response cannot schedule twice.
+  const [clientRequestId] = useState(() => crypto.randomUUID());
 
   const filters = useMemo(() => toApplicationFilters(values), [values]);
   const key = `${JSON.stringify(filters)}#${refresh}`;
@@ -150,7 +152,7 @@ export function EmailComposer({
           ...(kind === "draft" ? { scheduledAt: null } : {}),
         });
       } else {
-        await createParticipantReminder(programId, { ...base, ...send });
+        await createParticipantReminder(programId, { ...base, ...send, clientRequestId });
       }
       toast.success(
         kind === "now"
