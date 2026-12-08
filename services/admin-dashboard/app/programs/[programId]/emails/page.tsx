@@ -353,7 +353,7 @@ export default function ProgramEmailsPage() {
       />
 
       {delivery && (
-        <ReminderDeliveryDialog delivery={delivery} onClose={() => setDelivery(null)} />
+        <ReminderDeliveryDialog programId={resolvedProgramId} delivery={delivery} onClose={() => setDelivery(null)} />
       )}
     </div>
   );

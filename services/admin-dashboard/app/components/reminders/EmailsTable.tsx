@@ -23,6 +23,7 @@ export function EmailsTable({ reminders, canWrite, onEdit, onReschedule, onCance
       <TableHeader>
         <TableRow>
           <TableHead>Subject</TableHead>
+          <TableHead>Author</TableHead>
           <TableHead>Send Time (WIB)</TableHead>
           <TableHead>Audience</TableHead>
           <TableHead>Email Delivery</TableHead>
@@ -34,6 +35,7 @@ export function EmailsTable({ reminders, canWrite, onEdit, onReschedule, onCance
         {reminders.map((reminder) => (
           <TableRow key={reminder.id}>
             <TableCell className="max-w-[18rem] truncate font-medium">{reminder.subject}</TableCell>
+            <TableCell className="max-w-[10rem] truncate text-sm text-zinc-500">{reminder.createdBy?.name ?? "—"}</TableCell>
             <TableCell className="text-sm text-zinc-500">{formatWib(reminder.scheduledAt)}</TableCell>
             <TableCell className="tabular-nums">{reminder.audienceCount ?? "—"}</TableCell>
             <TableCell>

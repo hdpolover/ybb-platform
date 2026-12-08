@@ -1,6 +1,7 @@
 // app/components/reminders/ReminderDeliveryDialog.tsx
 "use client";
 
+import { useEffect, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -17,15 +18,22 @@ import {
   TableHeader,
   TableRow,
 } from "@/src/ui/table";
+import { FilterSelect } from "@/src/ui/select";
+import { TicketPagination } from "@/app/components/support/TicketPagination";
 import { formatWib } from "./wib-time";
-import type {
-  ParticipantReminderDetail,
-  ParticipantReminderRecipientSend,
+import {
+  listParticipantReminderRecipients,
+  type Paginated,
+  type ParticipantReminderDetail,
+  type ParticipantReminderRecipientSend,
 } from "@/src/shared/api-client";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
+const PAGE_SIZE = 50;
+
 interface ReminderDeliveryDialogProps {
+  programId: string;
   delivery: ParticipantReminderDetail;
   onClose: () => void;
 }
@@ -51,17 +59,41 @@ const STATUS_LABEL: Record<ParticipantReminderRecipientSend["status"], string> =
   cancelled: "Cancelled",
 };
 
+type RecipientStatus = ParticipantReminderRecipientSend["status"];
+type PageResult = { key: string; page?: Paginated<ParticipantReminderRecipientSend>; error?: string };
+
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export function ReminderDeliveryDialog({
+  programId,
   delivery,
   onClose,
 }: ReminderDeliveryDialogProps) {
-  const { summary, recipients } = delivery;
-  // Failures first — they are the only rows anyone opens this dialog to act on.
-  const ordered = [...recipients].sort(
-    (a, b) => Number(b.status === "failed") - Number(a.status === "failed"),
-  );
+  const { summary } = delivery;
+  const [page, setPage] = useState(1);
+  const [status, setStatus] = useState<RecipientStatus | "">("");
+  const [result, setResult] = useState<PageResult | null>(null);
+  const key = `${page}#${status}`;
+
+  // The result only counts while its key matches, so a
+  // slow earlier page can never overwrite the one on screen.
+  useEffect(() => {
+    if (!delivery.hasSendLog) return;
+    let stale = false;
+    listParticipantReminderRecipients(programId, delivery.id, {
+      page,
+      limit: PAGE_SIZE,
+      status: status || undefined,
+    })
+      .then((data) => !stale && setResult({ key, page: data }))
+      .catch((err) => !stale && setResult({ key, error: err instanceof Error ? err.message : "Could not load the delivery log" }));
+    return () => {
+      stale = true;
+    };
+  }, [programId, delivery.id, delivery.hasSendLog, page, status, key]);
+
+  const current = result?.key === key ? result : null;
+  const recipients = current?.page?.data ?? [];
 
   const dispatchedToNobody =
     !delivery.hasSendLog && delivery.audienceCount === 0 && delivery.sentAt !== null;
@@ -99,46 +131,74 @@ export function ReminderDeliveryDialog({
               )}
             </div>
 
-            <div className="max-h-[50vh] overflow-y-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Participant</TableHead>
-                    <TableHead>Email</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Sent</TableHead>
-                    <TableHead>Detail</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {ordered.map((recipient) => (
-                    <TableRow key={recipient.participantId}>
-                      <TableCell className="font-medium">
-                        {recipient.participantName}
-                      </TableCell>
-                      <TableCell className="text-sm text-zinc-500">
-                        {recipient.email}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={STATUS_VARIANT[recipient.status]}>
-                          {STATUS_LABEL[recipient.status]}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-sm text-zinc-500">
-                        {recipient.sentAt ? formatWib(recipient.sentAt) : "—"}
-                      </TableCell>
-                      <TableCell className="max-w-[16rem] text-sm text-zinc-500">
-                        {recipient.errorMessage ? (
-                          <span className="text-red-700">{recipient.errorMessage}</span>
-                        ) : (
-                          (recipient.providerMessageId ?? "—")
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+            <FilterSelect
+              aria-label="Delivery status"
+              value={status}
+              onChange={(e) => {
+                setStatus(e.target.value as RecipientStatus | "");
+                setPage(1);
+              }}
+            >
+              <option value="">All statuses</option>
+              {(Object.keys(STATUS_LABEL) as RecipientStatus[]).map((value) => (
+                <option key={value} value={value}>
+                  {STATUS_LABEL[value]}
+                </option>
+              ))}
+            </FilterSelect>
+
+            {current?.error ? (
+              <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                {current.error}
+              </p>
+            ) : !current ? (
+              <p className="py-6 text-center text-sm text-zinc-400">Loading delivery log…</p>
+            ) : recipients.length === 0 ? (
+              <p className="py-6 text-center text-sm text-zinc-500">No recipients with this status.</p>
+            ) : (
+              <>
+                <div className="max-h-[50vh] overflow-y-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Participant</TableHead>
+                        <TableHead>Email</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead>Sent</TableHead>
+                        <TableHead>Detail</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {recipients.map((recipient) => (
+                        <TableRow key={recipient.participantId}>
+                          <TableCell className="font-medium">{recipient.participantName}</TableCell>
+                          <TableCell className="text-sm text-zinc-500">{recipient.email}</TableCell>
+                          <TableCell>
+                            <Badge variant={STATUS_VARIANT[recipient.status]}>{STATUS_LABEL[recipient.status]}</Badge>
+                          </TableCell>
+                          <TableCell className="text-sm text-zinc-500">
+                            {recipient.sentAt ? formatWib(recipient.sentAt) : "—"}
+                          </TableCell>
+                          <TableCell className="max-w-[16rem] text-sm text-zinc-500">
+                            {recipient.errorMessage ? (
+                              <span className="text-red-700">{recipient.errorMessage}</span>
+                            ) : (
+                              (recipient.providerMessageId ?? "—")
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+                <TicketPagination
+                  page={page}
+                  pageSize={PAGE_SIZE}
+                  total={current?.page?.meta.total ?? 0}
+                  onPageChange={setPage}
+                />
+              </>
+            )}
           </>
         )}
       </DialogContent>
