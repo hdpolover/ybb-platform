@@ -1,6 +1,7 @@
 // src/modules/reminders/infrastructure/persistence/participant-reminder.repository.ts
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { ApplicationFilters } from '@modules/applications/infrastructure/persistence/application-filters';
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
 import {
   REMINDER_EDITABLE_STATUSES,
@@ -8,21 +9,24 @@ import {
   ReminderStatus,
 } from '../../reminder.constants';
 
-export interface CreateReminderData {
+export interface UpdateReminderData {
+  filters?: ApplicationFilters;
+  subject?: string;
+  body?: string;
+  scheduledAt?: Date | null;
+  status?: ReminderStatus;
+  confirmedCount?: number | null;
+  failureReason?: string | null;
+}
+
+export interface CreateReminderData extends UpdateReminderData {
   programId: string;
-  audience: string;
+  filters: ApplicationFilters;
   subject: string;
   body: string;
   scheduledAt: Date | null;
   status: ReminderStatus;
   createdBy: string;
-}
-
-export interface UpdateReminderData {
-  subject?: string;
-  body?: string;
-  scheduledAt?: Date | null;
-  status?: ReminderStatus;
 }
 
 export interface FindByProgramParams {
@@ -61,38 +65,45 @@ export class ParticipantReminderRepository {
     return { rows, total };
   }
 
-  async findById(id: string) {
-    return this.prisma.participantReminder.findUnique({ where: { id } });
+  async findById(id: string, db: Prisma.TransactionClient = this.prisma) {
+    return db.participantReminder.findUnique({ where: { id } });
   }
 
   async create(data: CreateReminderData) {
-    return this.prisma.participantReminder.create({ data });
+    return this.prisma.participantReminder.create({ data: toPrismaData(data) as Prisma.ParticipantReminderUncheckedCreateInput });
   }
 
   /**
    * Guarded update: only a draft or still-scheduled reminder is editable, so a
    * PUT that races the dispatcher cannot rewrite the subject of a message
    * already going out. Returns null when nothing matched, which the caller
-   * turns into a 409 rather than a silent no-op.
+   * turns into a 409 rather than a silent no-op. `expectedUpdatedAt` is the
+   * row version the caller read: a concurrent edit bumps it, so the loser matches
+   * nothing instead of overwriting a confirmation computed on other filters.
    */
-  async updateIfEditable(id: string, data: UpdateReminderData) {
+  async updateIfEditable(id: string, data: UpdateReminderData, expectedUpdatedAt?: Date) {
     const result = await this.prisma.participantReminder.updateMany({
-      where: { id, status: { in: [...REMINDER_EDITABLE_STATUSES] } },
-      data,
+      where: {
+        id,
+        status: { in: [...REMINDER_EDITABLE_STATUSES] },
+        ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {}),
+      },
+      data: toPrismaData(data),
     });
     if (result.count === 0) return null;
     return this.findById(id);
   }
 
   /**
-   * Cancelling is the safety valve, so it is a single conditional UPDATE on
-   * exactly the statuses that have not yet been claimed for sending. If the
-   * dispatcher already flipped the row to `sending`, this matches nothing and
-   * the caller reports "too late" instead of pretending the send was stopped.
+   * Cancelling is the safety valve, so it is a single conditional UPDATE on the
+   * statuses that can still be stopped: not yet claimed, or `sending` (a drip
+   * in progress; the caller then cancels the remaining queued rows). `sent`,
+   * `failed`-then-sent and already-cancelled emails match nothing and the
+   * caller reports "too late".
    */
   async cancelIfNotSending(id: string) {
     const result = await this.prisma.participantReminder.updateMany({
-      where: { id, status: { in: [...REMINDER_EDITABLE_STATUSES] } },
+      where: { id, status: { in: [...REMINDER_EDITABLE_STATUSES, REMINDER_STATUS.SENDING] } },
       data: { status: REMINDER_STATUS.CANCELLED, cancelledAt: new Date() },
     });
     if (result.count === 0) return null;
@@ -117,22 +128,48 @@ export class ParticipantReminderRepository {
    * THE idempotency primitive. A single `UPDATE ... WHERE id = $1 AND status =
    * 'scheduled'` is atomic in Postgres, so of any number of concurrent
    * dispatchers — a second scheduler tick, a second replica, a restart racing
-   * itself — exactly one observes count === 1 and is allowed to fan out. Every
-   * other caller gets null and does nothing. Mirrors LoaReleaseBatchRepository
-   * .release()'s `transitioned` flag, which exists for the same reason.
+   * itself — exactly one observes count === 1 and is allowed to queue the
+   * recipients. Every other caller gets null and does nothing. Mirrors
+   * LoaReleaseBatchRepository.release()'s `transitioned` flag.
    *
-   * A row left in `sending` (process died mid-fan-out) is never re-claimed by
-   * anything: this method only ever matches `scheduled`. That is the deliberate
-   * choice of at-most-once over at-least-once — a stuck row is visible to an
-   * admin and fixable; a double mail-out to a few thousand participants is not.
+   * Only `scheduled` is ever claimed. A `sending` email is not re-claimed; it is
+   * resumed by the drip, which works off its durable queued rows.
    */
   async claimForSending(id: string) {
     const result = await this.prisma.participantReminder.updateMany({
       where: { id, status: REMINDER_STATUS.SCHEDULED },
-      data: { status: REMINDER_STATUS.SENDING, dispatchedAt: new Date() },
+      // A re-claim after a failed attempt starts clean: audienceCount null means "queuing never completed".
+      data: {
+        status: REMINDER_STATUS.SENDING,
+        dispatchedAt: new Date(),
+        audienceCount: null,
+        failureReason: null,
+      },
     });
     if (result.count === 0) return null;
     return this.findById(id);
+  }
+
+  /** Ids of emails mid-drip (claimed, queued rows being released), oldest first. */
+  async findSendingIds(limit: number): Promise<string[]> {
+    const rows = await this.prisma.participantReminder.findMany({
+      where: { status: REMINDER_STATUS.SENDING },
+      select: { id: true },
+      orderBy: { dispatchedAt: 'asc' },
+      take: limit,
+    });
+    return rows.map((row) => row.id);
+  }
+
+  /**
+   * A claim-time rule rejected the send (cap, growth hold, FF embargo). Guarded
+   * on `sending` so it cannot overwrite a cancel. `updateMany` so updatedAt moves.
+   */
+  async markFailed(id: string, reason: string, db: Prisma.TransactionClient = this.prisma) {
+    await db.participantReminder.updateMany({
+      where: { id, status: REMINDER_STATUS.SENDING },
+      data: { status: REMINDER_STATUS.FAILED, failureReason: reason },
+    });
   }
 
   /**
@@ -141,10 +178,16 @@ export class ParticipantReminderRepository {
    * `audienceCount` is recorded even when it is 0 — an empty audience is a real
    * outcome and must not read as "never dispatched".
    */
-  async markSent(id: string, audienceCount: number) {
-    await this.prisma.participantReminder.updateMany({
+  async markSent(id: string, audienceCount: number, db: Prisma.TransactionClient = this.prisma) {
+    await db.participantReminder.updateMany({
       where: { id, status: REMINDER_STATUS.SENDING },
       data: { status: REMINDER_STATUS.SENT, sentAt: new Date(), audienceCount },
     });
   }
+}
+
+// ApplicationFilters is a plain JSON object; Prisma's Json input type just needs the cast.
+function toPrismaData<T extends UpdateReminderData>(data: T) {
+  const { filters, ...rest } = data;
+  return filters ? { ...rest, filters: filters as Prisma.InputJsonObject } : rest;
 }

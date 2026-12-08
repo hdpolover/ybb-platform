@@ -1,6 +1,20 @@
 // src/modules/reminders/application/dto/participant-reminder.dto.ts
-import { IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
-import { REMINDER_AUDIENCE_VALUES, REMINDER_AUDIENCES } from '../../reminder.constants';
+import { Type } from 'class-transformer';
+import {
+  IsBoolean,
+  IsInt,
+  IsObject,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+  ValidateNested,
+} from 'class-validator';
+import { MAX_EMAIL_BODY_LENGTH } from '../../reminder.constants';
+import { ParticipantEmailFiltersDto } from './participant-email-filters.dto';
 
 /**
  * A scheduled send time must carry an EXPLICIT UTC offset (…+07:00 or …Z).
@@ -18,34 +32,56 @@ const ISO_DATETIME_WITH_OFFSET =
 const OFFSET_REQUIRED_MESSAGE =
   'scheduledAt must be an ISO-8601 datetime with an explicit UTC offset, e.g. 2026-09-09T08:00:00+07:00 (WIB)';
 
-export class CreateParticipantReminderDto {
-  @IsOptional()
-  @IsIn(REMINDER_AUDIENCE_VALUES)
-  audience?: string = REMINDER_AUDIENCES.REGISTRATION_FEE_UNPAID;
+/** Body of POST :programId/reminders/audience. */
+export class ReminderAudienceRequestDto {
+  @IsObject() @ValidateNested() @Type(() => ParticipantEmailFiltersDto) filters: ParticipantEmailFiltersDto;
+}
 
+/** Body of POST :programId/reminders/preview: just what is needed to render it. */
+export class PreviewParticipantEmailDto extends ReminderAudienceRequestDto {
   @IsString() @MinLength(1) @MaxLength(255) subject: string;
 
-  /** Plain text, not HTML. Tokens: {{participant_name}}, {{program_name}}. */
-  @IsString() @MinLength(1) @MaxLength(20000) body: string;
+  /** Sanitised HTML. Tokens: {{participant_name}}, {{program_name}}, {{payments_url}}. */
+  @IsString() @MinLength(1) @MaxLength(MAX_EMAIL_BODY_LENGTH) body: string;
+}
 
-  /** Omit to save as a draft; provide to schedule immediately on create. */
+export class CreateParticipantReminderDto extends PreviewParticipantEmailDto {
+  /** Omit (and omit sendNow) to save as a draft. Needs expectedCount. */
   @IsOptional()
   @Matches(ISO_DATETIME_WITH_OFFSET, { message: OFFSET_REQUIRED_MESSAGE })
   scheduledAt?: string;
+
+  /** Schedule for immediately. Mutually exclusive with scheduledAt. Needs expectedCount. */
+  @IsOptional() @IsBoolean() sendNow?: boolean;
+
+  /** The recipient count the admin reviewed; a mismatch is a 409 AUDIENCE_CHANGED. */
+  @IsOptional() @IsInt() @Min(0) @Max(Number.MAX_SAFE_INTEGER) expectedCount?: number;
+
+  /** Required to schedule an audience over LARGE_AUDIENCE_THRESHOLD. */
+  @IsOptional() @IsBoolean() acknowledgedLargeAudience?: boolean;
 }
 
 export class UpdateParticipantReminderDto {
+  @IsOptional() @IsObject() @ValidateNested() @Type(() => ParticipantEmailFiltersDto)
+  filters?: ParticipantEmailFiltersDto;
+
   @IsOptional() @IsString() @MinLength(1) @MaxLength(255) subject?: string;
 
-  @IsOptional() @IsString() @MinLength(1) @MaxLength(20000) body?: string;
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(MAX_EMAIL_BODY_LENGTH) body?: string;
 
   /**
-   * A datetime schedules (or reschedules) the reminder. `null` returns it to a
+   * A datetime schedules (or reschedules) the email. `null` returns it to a
    * draft. Omitting the key leaves the current schedule untouched.
    */
   @IsOptional()
   @Matches(ISO_DATETIME_WITH_OFFSET, { message: OFFSET_REQUIRED_MESSAGE })
   scheduledAt?: string | null;
+
+  @IsOptional() @IsBoolean() sendNow?: boolean;
+
+  @IsOptional() @IsInt() @Min(0) @Max(Number.MAX_SAFE_INTEGER) expectedCount?: number;
+
+  @IsOptional() @IsBoolean() acknowledgedLargeAudience?: boolean;
 }
 
 // ─── Responses ────────────────────────────────────────────────────────────────
@@ -55,7 +91,7 @@ export class ParticipantReminderSendResponseDto {
   participantName: string;
   /** The address the email was actually addressed to, as of dispatch time. */
   email: string;
-  status: 'pending' | 'sent' | 'failed';
+  status: 'queued' | 'pending' | 'sent' | 'failed' | 'cancelled';
   providerMessageId: string | null;
   errorMessage: string | null;
   attemptCount: number;
@@ -64,19 +100,21 @@ export class ParticipantReminderSendResponseDto {
 
 export class ParticipantReminderSendSummaryDto {
   total: number;
+  queued: number;
   pending: number;
   sent: number;
   failed: number;
+  cancelled: number;
 }
 
 export class ParticipantReminderResponseDto {
   id: string;
   programId: string;
-  audience: string;
+  filters: ParticipantEmailFiltersDto;
   subject: string;
   body: string;
   scheduledAt: Date | null;
-  status: 'draft' | 'scheduled' | 'sending' | 'sent' | 'cancelled';
+  status: 'draft' | 'scheduled' | 'sending' | 'sent' | 'cancelled' | 'failed';
   dispatchedAt: Date | null;
   sentAt: Date | null;
   cancelledAt: Date | null;
@@ -85,6 +123,10 @@ export class ParticipantReminderResponseDto {
    * outcome meaning nobody owed the fee when the send time arrived.
    */
   audienceCount: number | null;
+  /** Recipient count the admin confirmed when scheduling. */
+  confirmedCount: number | null;
+  /** Why a `failed` email failed (e.g. held for audience growth). */
+  failureReason: string | null;
   createdAt: Date;
   summary: ParticipantReminderSendSummaryDto;
 }
@@ -110,25 +152,10 @@ export class ReminderAudienceMemberDto {
 }
 
 export class ReminderAudiencePreviewDto {
-  audience: string;
-  /**
-   * False only when this audience is gated on program configuration that
-   * isn't in place — registration_fee_unpaid with no active registration_fee
-   * pricing tier is the one case today — meaning the audience is empty
-   * because nothing is owed, not because everybody has paid. Every other
-   * audience is always applicable.
-   */
-  applicable: boolean;
-  /** True total; `members` is capped at `listLimit`. */
+  /** True total of people; `members` is capped at `listLimit`. */
   count: number;
   listLimit: number;
   members: ReminderAudienceMemberDto[];
-  /**
-   * Non-blocking heads-up shown in the create UI — e.g. this audience overlaps
-   * an automated cron that already emails the same people. Null when there is
-   * nothing to flag. See REMINDER_AUDIENCE_OVERLAP_NOTES.
-   */
-  overlapNote: string | null;
   /** The subject/body rendered against the first member, when one was asked for. */
   preview: { subject: string; body: string } | null;
 }

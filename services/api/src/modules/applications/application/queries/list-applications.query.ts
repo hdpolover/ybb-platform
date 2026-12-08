@@ -33,6 +33,8 @@ export class ListApplicationsQuery {
       registrationPaymentStatus?: PaymentStatus;
       programPaymentStatus?: PaymentStatus;
       scoreStatus?: ScoreStatusFilter;
+      fundingDecision?: 'awarded' | 'not_awarded' | 'none';
+      participationCategoryId?: string;
       sortBy?: ListApplicationsSortBy;
       sortOrder?: ListApplicationsSortOrder;
       startDate?: string;

@@ -1,3 +1,4 @@
+import { isUUID } from 'class-validator';
 import {
   Controller,
   Get,
@@ -155,6 +156,7 @@ export class ApplicationsController {
     'scoreTotal',
     'scoreStatus',
   ]);
+  private static readonly FUNDING_DECISION_VALUES: ReadonlySet<string> = new Set(['awarded', 'not_awarded', 'none']);
   private static readonly SORT_ORDER_VALUES: ReadonlySet<ListApplicationsSortOrder> = new Set(['asc', 'desc']);
   private static readonly CATEGORY_VALUES: ReadonlySet<ApplicationCategory> = new Set([
     ApplicationCategory.FULLY_FUNDED,
@@ -365,6 +367,8 @@ export class ApplicationsController {
     category?: string;
     registrationPaymentStatus?: string;
     programPaymentStatus?: string;
+    fundingDecision?: string;
+    participationCategoryId?: string;
   }): void {
     if (params.sortBy && !ApplicationsController.SORT_BY_VALUES.has(params.sortBy as ListApplicationsSortBy)) {
       throw new BadRequestException('Invalid sortBy value.');
@@ -390,6 +394,14 @@ export class ApplicationsController {
       !ApplicationsController.PAYMENT_STATUS_VALUES.has(params.programPaymentStatus as PaymentStatus)
     ) {
       throw new BadRequestException('Invalid programPaymentStatus value.');
+    }
+
+    if (params.fundingDecision && !ApplicationsController.FUNDING_DECISION_VALUES.has(params.fundingDecision)) {
+      throw new BadRequestException('Invalid fundingDecision value.');
+    }
+
+    if (params.participationCategoryId && !isUUID(params.participationCategoryId)) {
+      throw new BadRequestException('Invalid participationCategoryId value.');
     }
   }
 
@@ -443,7 +455,7 @@ export class ApplicationsController {
 
   @Get('export')
   // Free-text `search` is deliberately not recorded.
-  @AuditTrail({ entityType: 'Program', action: ChangeType.create, selectFields: { id: true }, queryFields: ['brandId', 'programId', 'status', 'category', 'country', 'registrationPaymentStatus', 'programPaymentStatus', 'scoreStatus', 'startDate', 'endDate'] })
+  @AuditTrail({ entityType: 'Program', action: ChangeType.create, selectFields: { id: true }, queryFields: ['brandId', 'programId', 'status', 'category', 'country', 'registrationPaymentStatus', 'programPaymentStatus', 'scoreStatus', 'fundingDecision', 'participationCategoryId', 'startDate', 'endDate'] })
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @ApiBearerAuth()
@@ -457,6 +469,8 @@ export class ApplicationsController {
   @ApiQuery({ name: 'registrationPaymentStatus', enum: PaymentStatus, required: false })
   @ApiQuery({ name: 'programPaymentStatus', enum: PaymentStatus, required: false })
   @ApiQuery({ name: 'scoreStatus', enum: ScoreStatus, required: false })
+  @ApiQuery({ name: 'fundingDecision', enum: ['awarded', 'not_awarded', 'none'], required: false })
+  @ApiQuery({ name: 'participationCategoryId', required: false })
   // No sortBy/sortOrder here, deliberately: the export is always written in
   // the admin list's default order (createdAt ASC, id ASC) so that export row
   // N is screen row N. These two were documented for years and never read by
@@ -473,6 +487,8 @@ export class ApplicationsController {
     @Query('country') country?: string,
     @Query('registrationPaymentStatus') registrationPaymentStatus?: PaymentStatus,
     @Query('programPaymentStatus') programPaymentStatus?: PaymentStatus,
+    @Query('fundingDecision') fundingDecision?: 'awarded' | 'not_awarded' | 'none',
+    @Query('participationCategoryId') participationCategoryId?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
     @Query('scoreStatus') rawScoreStatus?: string | string[],
@@ -480,7 +496,7 @@ export class ApplicationsController {
   ): Promise<StreamableFile> {
     this.logger.log(`Exporting applications: brandId=${brandId}, programId=${programId}`);
     this.validateDateRange(startDate, endDate);
-    this.validateListFilters({ registrationPaymentStatus, programPaymentStatus });
+    this.validateListFilters({ registrationPaymentStatus, programPaymentStatus, fundingDecision, participationCategoryId });
     const scoreStatus = this.parseScoreStatus(rawScoreStatus);
 
     const scoped = await this.resolveScopedFilters(req ?? {}, brandId, programId, APPLICATION_READ_PERMISSIONS);
@@ -500,6 +516,8 @@ export class ApplicationsController {
       country,
       registrationPaymentStatus,
       programPaymentStatus,
+      fundingDecision,
+      participationCategoryId,
     );
     return this.exportApplicationsHandler.execute(query);
   }
@@ -516,6 +534,8 @@ export class ApplicationsController {
   @ApiQuery({ name: 'registrationPaymentStatus', enum: PaymentStatus, required: false })
   @ApiQuery({ name: 'programPaymentStatus', enum: PaymentStatus, required: false })
   @ApiQuery({ name: 'scoreStatus', enum: ScoreStatus, required: false })
+  @ApiQuery({ name: 'fundingDecision', enum: ['awarded', 'not_awarded', 'none'], required: false })
+  @ApiQuery({ name: 'participationCategoryId', required: false })
   @ApiQuery({ name: 'sortBy', required: false, enum: ['updatedAt', 'createdAt', 'submittedAt', 'participantName', 'country', 'status', 'registrationPaymentStatus', 'programPaymentStatus', 'scoreTotal', 'scoreStatus'] })
   @ApiQuery({ name: 'sortOrder', required: false, enum: ['asc', 'desc'] })
   @ApiQuery({ name: 'startDate', required: false, description: 'Applied from date (YYYY-MM-DD)' })
@@ -534,6 +554,8 @@ export class ApplicationsController {
     @Query('registrationPaymentStatus') registrationPaymentStatus?: PaymentStatus,
     @Query('programPaymentStatus') programPaymentStatus?: PaymentStatus,
     @Query('scoreStatus') rawScoreStatus?: string | string[],
+    @Query('fundingDecision') fundingDecision?: 'awarded' | 'not_awarded' | 'none',
+    @Query('participationCategoryId') participationCategoryId?: string,
     @Query('sortBy') sortBy?: ListApplicationsSortBy,
     @Query('sortOrder') sortOrder?: ListApplicationsSortOrder,
     @Query('startDate') startDate?: string,
@@ -550,6 +572,8 @@ export class ApplicationsController {
       category,
       registrationPaymentStatus,
       programPaymentStatus,
+      fundingDecision,
+      participationCategoryId,
     });
     const scoreStatus = this.parseScoreStatus(rawScoreStatus);
 
@@ -583,6 +607,8 @@ export class ApplicationsController {
         registrationPaymentStatus,
         programPaymentStatus,
         scoreStatus,
+        fundingDecision,
+        participationCategoryId,
         sortBy,
         sortOrder,
         startDate,
@@ -616,6 +642,8 @@ export class ApplicationsController {
       registrationPaymentStatus,
       programPaymentStatus,
       scoreStatus,
+      fundingDecision,
+      participationCategoryId,
       sortBy,
       sortOrder,
       startDate,

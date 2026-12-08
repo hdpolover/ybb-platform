@@ -1,5 +1,5 @@
-import { ParticipantApplication, ApplicationStatus, ApplicationUpdateField, ScoreStatusFilter } from '@core/entities/participant-application.entity';
-import { PaymentStatus } from '@prisma/client';
+import { ParticipantApplication, ApplicationStatus, ApplicationUpdateField } from '@core/entities/participant-application.entity';
+import type { ApplicationFilters } from '@modules/applications/infrastructure/persistence/application-filters';
 
 /**
  * Application Repository Interface
@@ -31,14 +31,7 @@ export interface IApplicationRepository {
    */
   findByProgram(
     programId: string,
-    filters?: {
-      status?: ApplicationStatus;
-      category?: string;
-      search?: string;
-      country?: string;
-      registrationPaymentStatus?: PaymentStatus;
-      programPaymentStatus?: PaymentStatus;
-      scoreStatus?: ScoreStatusFilter;
+    filters?: ApplicationFilters & {
       sortBy?:
         | 'updatedAt'
         | 'createdAt'
@@ -51,8 +44,6 @@ export interface IApplicationRepository {
         | 'scoreTotal'
         | 'scoreStatus';
       sortOrder?: 'asc' | 'desc';
-      startDate?: string;
-      endDate?: string;
       limit?: number;
       offset?: number;
     },
@@ -63,15 +54,8 @@ export interface IApplicationRepository {
    */
   findByBrand(
     brandId: string,
-    filters?: {
+    filters?: ApplicationFilters & {
       programId?: string;
-      status?: ApplicationStatus;
-      category?: string;
-      search?: string;
-      country?: string;
-      registrationPaymentStatus?: PaymentStatus;
-      programPaymentStatus?: PaymentStatus;
-      scoreStatus?: ScoreStatusFilter;
       sortBy?:
         | 'updatedAt'
         | 'createdAt'
@@ -84,8 +68,6 @@ export interface IApplicationRepository {
         | 'scoreTotal'
         | 'scoreStatus';
       sortOrder?: 'asc' | 'desc';
-      startDate?: string;
-      endDate?: string;
       limit?: number;
       offset?: number;
     },

@@ -174,6 +174,37 @@ describe('ApplicationsController GET /applications scoreStatus filter', () => {
     expect(response.status).toBe(400);
     expect(mockListApplicationsHandler.execute).not.toHaveBeenCalled();
   });
+
+  it('GET /applications?fundingDecision=bogus returns 400', async () => {
+    const response = await request(app.getHttpServer()).get('/applications').query({ programId: 'p', fundingDecision: 'bogus' });
+    expect(response.status).toBe(400);
+    expect(mockListApplicationsHandler.execute).not.toHaveBeenCalled();
+  });
+
+  it('GET /applications?fundingDecision=none reaches the handler as none', async () => {
+    await request(app.getHttpServer()).get('/applications').query({ programId: 'p', fundingDecision: 'none' }).expect(200);
+    expect(mockListApplicationsHandler.execute.mock.calls[0][0].filters.fundingDecision).toBe('none');
+  });
+
+  it('GET /applications?participationCategoryId rejects a non-UUID and forwards a UUID', async () => {
+    const bad = await request(app.getHttpServer()).get('/applications').query({ programId: 'p', participationCategoryId: 'nope' });
+    expect(bad.status).toBe(400);
+
+    const id = '3f2b8a52-6c1e-4a57-9a0e-0d6a7b1c2e3f';
+    await request(app.getHttpServer()).get('/applications').query({ programId: 'p', participationCategoryId: id }).expect(200);
+    expect(mockListApplicationsHandler.execute.mock.calls[0][0].filters.participationCategoryId).toBe(id);
+  });
+
+  it('GET /applications/export forwards fundingDecision and participationCategoryId to the export query', async () => {
+    const id = '3f2b8a52-6c1e-4a57-9a0e-0d6a7b1c2e3f';
+    await request(app.getHttpServer())
+      .get('/applications/export')
+      .query({ brandId: 'brand-1', fundingDecision: 'awarded', participationCategoryId: id });
+
+    const query = mockExportApplicationsHandler.execute.mock.calls[0][0];
+    expect(query.fundingDecision).toBe('awarded');
+    expect(query.participationCategoryId).toBe(id);
+  });
 });
 
 describe('ApplicationsController GET /applications admin scope', () => {

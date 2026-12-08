@@ -36,7 +36,7 @@ function normalizeHost(value: string): string | null {
   return host.replace(/:\d+$/, '') || null;
 }
 
-function getMaskableHosts(): Set<string> {
+export function getMaskableHosts(): Set<string> {
   const storage = process.env.STORAGE_PUBLIC_URL ?? '';
   const extra = process.env.FILE_CDN_HOSTS ?? '';
   const apiBase = process.env.PUBLIC_API_BASE_URL ?? '';

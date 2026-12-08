@@ -62,7 +62,7 @@ const rows: Row[] = [
     ['reminders: cancel', ParticipantRemindersController, 'cancel', { entityType: 'ParticipantReminder', action: ChangeType.status_change }],
     ['system announcements: publish toggle', SystemAnnouncementsController, 'adminTogglePublish', { entityType: 'SystemAnnouncement', action: ChangeType.status_change }],
     ['deletion requests: review', DeletionRequestsController, 'review', { entityType: 'AccountDeletionRequest', action: ChangeType.status_change }],
-    ['applications: CSV export records who pulled which program', ApplicationsController, 'export', { entityType: 'Program', action: ChangeType.create, selectFields: { id: true }, queryFields: ['brandId', 'programId', 'status', 'category', 'country', 'registrationPaymentStatus', 'programPaymentStatus', 'scoreStatus', 'startDate', 'endDate'] }],
+    ['applications: CSV export records who pulled which program', ApplicationsController, 'export', { entityType: 'Program', action: ChangeType.create, selectFields: { id: true }, queryFields: ['brandId', 'programId', 'status', 'category', 'country', 'registrationPaymentStatus', 'programPaymentStatus', 'scoreStatus', 'fundingDecision', 'participationCategoryId', 'startDate', 'endDate'] }],
     ['reporting: participants export', ReportingController, 'exportParticipants', { entityType: 'Participant', action: ChangeType.create, selectFields: { id: true } }],
     ['reporting: users export', ReportingController, 'exportUsers', { entityType: 'User', action: ChangeType.create, selectFields: { id: true } }],
     ['reporting: audit logs export', ReportingController, 'exportAuditLogs', { entityType: 'DataChangeLog', action: ChangeType.create, selectFields: { id: true } }],

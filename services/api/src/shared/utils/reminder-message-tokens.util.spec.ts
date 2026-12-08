@@ -1,7 +1,11 @@
 // src/shared/utils/reminder-message-tokens.util.spec.ts
-import { renderReminderTokens } from './reminder-message-tokens.util';
+import { renderReminderSubjectTokens, renderReminderTokens } from './reminder-message-tokens.util';
 
-const values = { participantName: 'Ada Lovelace', programName: 'CYS 2026' };
+const values = {
+  participantName: 'Ada Lovelace',
+  programName: 'CYS 2026',
+  paymentsUrl: 'https://pay.example.com/p?a=1&b=2',
+};
 
 describe('renderReminderTokens', () => {
   it('substitutes both tokens', () => {
@@ -33,9 +37,40 @@ describe('renderReminderTokens', () => {
   it('does not re-scan substituted values for tokens', () => {
     expect(
       renderReminderTokens('{{participant_name}}', {
+        ...values,
         participantName: '{{program_name}}',
-        programName: 'CYS 2026',
       }),
     ).toBe('{{program_name}}');
+  });
+});
+
+describe('renderReminderTokens escaping and payments_url', () => {
+  it('HTML-escapes every substituted value', () => {
+    expect(
+      renderReminderTokens('Hi {{participant_name}}', {
+        ...values,
+        participantName: '<img src=x onerror=alert(1)>',
+      }),
+    ).toBe('Hi &lt;img src=x onerror=alert(1)&gt;');
+    expect(
+      renderReminderTokens('{{program_name}}', { ...values, programName: `"A" & 'B'` }),
+    ).toBe('&quot;A&quot; &amp; &#39;B&#39;');
+  });
+
+  it('substitutes {{payments_url}} (escaped)', () => {
+    expect(renderReminderTokens('<a href="{{payments_url}}">Pay</a>', values)).toBe(
+      '<a href="https://pay.example.com/p?a=1&amp;b=2">Pay</a>',
+    );
+  });
+});
+
+describe('renderReminderSubjectTokens', () => {
+  it('substitutes names without escaping and leaves {{payments_url}} alone', () => {
+    expect(
+      renderReminderSubjectTokens("{{participant_name}} <3 {{program_name}} {{payments_url}}", {
+        participantName: "O'Brien & Co",
+        programName: 'CYS "26"',
+      }),
+    ).toBe('O\'Brien & Co <3 CYS "26" {{payments_url}}');
   });
 });

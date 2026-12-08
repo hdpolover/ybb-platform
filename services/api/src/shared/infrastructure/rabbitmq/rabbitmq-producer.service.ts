@@ -8,6 +8,8 @@ type EmitOptions = {
   correlationId?: string;
   headers?: Record<string, unknown>;
   persistent?: boolean;
+  /** Reject the publish after this many ms instead of waiting for the broker. */
+  timeout?: number;
 };
 
 @Injectable()
@@ -66,6 +68,7 @@ export class RabbitMQProducerService implements OnModuleInit, OnModuleDestroy {
           messageId: options?.messageId,
           correlationId: options?.correlationId,
           headers: options?.headers,
+          timeout: options?.timeout,
         } as Options.Publish
       );
       return true;

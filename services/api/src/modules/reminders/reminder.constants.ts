@@ -1,42 +1,6 @@
 // src/modules/reminders/reminder.constants.ts
 
 /**
- * Audiences a participant reminder can target. The module is shaped so the
- * next one is a new audience service (implementing ReminderAudienceAdapter)
- * plus one entry here, one in ReminderAudienceRegistry, and one in the
- * migration's CHECK constraint — never an if-chain.
- */
-export const REMINDER_AUDIENCES = {
-  REGISTRATION_FEE_UNPAID: 'registration_fee_unpaid',
-  APPLICATION_DRAFT_UNSUBMITTED: 'application_draft_unsubmitted',
-  PROGRAM_FEE_UNPAID: 'program_fee_unpaid',
-} as const;
-
-export type ReminderAudience = (typeof REMINDER_AUDIENCES)[keyof typeof REMINDER_AUDIENCES];
-
-export const REMINDER_AUDIENCE_VALUES: readonly string[] = Object.values(REMINDER_AUDIENCES);
-
-/**
- * `application_draft_unsubmitted` is the SAME population
- * PostPaymentFollowupService already emails automatically, three days after
- * the registration-fee payment lands (see
- * src/modules/applications/infrastructure/services/post-payment-followup.service.ts).
- * That cron additionally requires the payment to postdate
- * POST_PAYMENT_FOLLOWUP_CUTOFF and claims each application via
- * postPaymentFollowupSentAt so it never repeats — an admin reminder built on
- * this audience does not reproduce either rule, so the two can genuinely
- * target the same person. Surfaced to the create-reminder UI as a
- * non-blocking heads-up: it must not block sending, since an admin may want a
- * manual follow-up (extra urgency, a personal note) even after the automated
- * nudge already went out.
- */
-export const REMINDER_AUDIENCE_OVERLAP_NOTES: Partial<Record<ReminderAudience, string>> = {
-  [REMINDER_AUDIENCES.APPLICATION_DRAFT_UNSUBMITTED]:
-    'These participants may already have received an automated submission reminder ' +
-    '(sent 3 days after their registration payment). This manual reminder will still send.',
-};
-
-/**
  * Lifecycle of a reminder record. Every transition is performed as a
  * conditional updateMany guarded on the current status, so the database — not
  * timing — is what makes dispatch at-most-once.
@@ -47,22 +11,26 @@ export const REMINDER_STATUS = {
   SENDING: 'sending',
   SENT: 'sent',
   CANCELLED: 'cancelled',
+  FAILED: 'failed',
 } as const;
 
 export type ReminderStatus = (typeof REMINDER_STATUS)[keyof typeof REMINDER_STATUS];
 
 export const REMINDER_STATUS_VALUES: readonly string[] = Object.values(REMINDER_STATUS);
 
-/** Statuses an admin may still edit or cancel. */
+/** Statuses an admin may still edit or cancel. A failed email is editable so it can be rescheduled. */
 export const REMINDER_EDITABLE_STATUSES: readonly ReminderStatus[] = [
   REMINDER_STATUS.DRAFT,
   REMINDER_STATUS.SCHEDULED,
+  REMINDER_STATUS.FAILED,
 ];
 
 export const REMINDER_SEND_STATUS = {
+  QUEUED: 'queued',
   PENDING: 'pending',
   SENT: 'sent',
   FAILED: 'failed',
+  CANCELLED: 'cancelled',
 } as const;
 
 export type ReminderSendStatus =
@@ -89,3 +57,16 @@ export const REMINDER_AUDIENCE_PREVIEW_LIMIT = 200;
 /** Defaults/caps for GET :programId/reminders pagination. */
 export const REMINDER_LIST_DEFAULT_LIMIT = 20;
 export const REMINDER_LIST_MAX_LIMIT = 100;
+
+/** Hard cap on recipients per email; larger audiences must be narrowed by filters. */
+export const MAX_EMAIL_RECIPIENTS = 20000;
+/** Audiences strictly larger than this (count > threshold) need an explicit acknowledgement to send. */
+export const LARGE_AUDIENCE_THRESHOLD = 1000;
+/** Recipients released to the notification queue per drip tick. */
+export const DRIP_BATCH_SIZE = 200;
+/** SES-outage breaker: stop an email once this many sends have resolved and more than the ratio failed. */
+export const FAILURE_BREAKER_MIN_RESOLVED = 100;
+export const FAILURE_BREAKER_RATIO = 0.5;
+export const MAX_EMAIL_BODY_LENGTH = 200000;
+/** Live audience may exceed the confirmed count by this much before dispatch is held. */
+export const GROWTH_HOLD_MIN_INCREASE = 100;

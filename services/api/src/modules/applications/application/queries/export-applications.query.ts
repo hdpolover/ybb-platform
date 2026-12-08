@@ -17,5 +17,7 @@ export class ExportApplicationsQuery {
         public readonly country?: string,
         public readonly registrationPaymentStatus?: PaymentStatus,
         public readonly programPaymentStatus?: PaymentStatus,
+        public readonly fundingDecision?: 'awarded' | 'not_awarded' | 'none',
+        public readonly participationCategoryId?: string,
     ) { }
 }

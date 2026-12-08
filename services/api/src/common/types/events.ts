@@ -88,8 +88,8 @@ export interface LoaBatchSendResultsPayload {
 // reminder reaches its send time, and consumed by services/notification's
 // handleParticipantReminderDispatch.
 //
-// The message carries the whole audience, like loa.batch.released. Subject and
-// body travel ONCE as templates rather than pre-rendered per recipient: a
+// One message carries one drip batch of the audience. Subject and
+// body travel as templates rather than pre-rendered per recipient: a
 // two-paragraph body times a few thousand recipients would otherwise put
 // megabytes on the wire for no gain. services/notification substitutes
 // {{participant_name}} / {{program_name}} per recipient using its mirror of
@@ -111,6 +111,8 @@ export interface ParticipantReminderRecipient {
 export interface ParticipantReminderBrand {
   name: string | null;
   websiteUrl: string | null;
+  primaryColor: string | null;
+  logoUrl: string | null;
 }
 
 export interface ParticipantReminderDispatchPayload {
@@ -118,14 +120,19 @@ export interface ParticipantReminderDispatchPayload {
   programId: string;
   programName: string;
   brandId: string | null;
-  /** Which audience query selected these recipients — for logging only. */
-  audience: string;
   /** Token template, not yet substituted. */
   subject: string;
-  /** Plain text token template, not yet substituted, not HTML. */
+  /** Sanitised HTML token template, not yet substituted. */
   body: string;
+  bodyFormat: 'html';
   /** Deep link to the participant's payments page; '' when unresolvable. */
   paymentsUrl: string;
+  /** brand settings supportEmail, else program contactEmail, else SUPPORT_EMAIL. */
+  replyTo: string;
+  /** Participant mail goes through SES only: a Resend fallback would bypass the sending-domain controls. */
+  allowFallback: false;
+  footerReason: string;
+  /** One drip batch (at most DRIP_BATCH_SIZE), not the whole audience. */
   recipients: ParticipantReminderRecipient[];
   brand: ParticipantReminderBrand | null;
 }

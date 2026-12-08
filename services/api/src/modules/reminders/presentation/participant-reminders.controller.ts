@@ -23,46 +23,44 @@ import { AdminPermissionGuard, RequiresProgramPermission } from '@shared/guards/
 import { ParticipantReminderService } from '../application/services/participant-reminder.service';
 import {
   CreateParticipantReminderDto,
+  PreviewParticipantEmailDto,
+  ReminderAudienceRequestDto,
   UpdateParticipantReminderDto,
 } from '../application/dto/participant-reminder.dto';
 
 /**
  * Every route here is admin-only (JWT + role guard) and no route that can cause
- * mail to be sent is a GET. Scheduling is a POST/PUT that writes a future send
+ * mail to be sent is a GET. Scheduling is a POST/PUT that writes a send
  * time; the actual fan-out happens later, in-process, from
- * ParticipantReminderDispatchService's cron. There is deliberately no
- * "send now" endpoint — the whole point of the feature is that a human picked
- * the moment and could still change their mind.
+ * ParticipantReminderDispatchService's cron. `sendNow` on create/update only
+ * schedules for the current moment: the next cron tick (within a minute) claims
+ * it and drips it out, 200 recipients a minute, so nothing is sent inside the
+ * request. Cancel stays possible while an email is sending.
  */
-// Writes only (create, edit, cancel): list, preview and audience stay readable.
 // Mirrored by programWritePermissions.reminders in
 // services/admin-dashboard/lib/admin-access.ts; keep the two in step.
 const REMINDER_WRITE_PERMISSIONS = ['participants:write', 'program:write'];
+// Reads (audience, preview, list, get) expose applicant names and emails. Mirrors the dashboard's
+// menuPermissionRules.participants in services/admin-dashboard/lib/admin-access.ts; keep in step.
+const PARTICIPANT_EMAIL_READ_PERMISSIONS = ['participants:read', 'participants:write', 'applications:read', 'program:write'];
 
 @ApiTags('Participant Reminders')
 @Controller('programs')
 export class ParticipantRemindersController {
   constructor(private readonly reminderService: ParticipantReminderService) {}
 
-  @Get(':programId/reminders/audience')
-  @UseGuards(JwtAuthGuard, RolesGuard, AdminScopeGuard)
+  /** POST, not GET: the filters are a nested object that does not fit a query string. Writes nothing. */
+  @Post(':programId/reminders/audience')
+  @UseGuards(JwtAuthGuard, RolesGuard, AdminScopeGuard, AdminPermissionGuard)
   @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @ScopedBy('program', 'programId')
+  @RequiresProgramPermission(PARTICIPANT_EMAIL_READ_PERMISSIONS)
   @ApiBearerAuth()
   @ApiOperation({
-    summary: 'Preview who would receive a reminder for the given audience: count plus a capped list',
+    summary: 'Preview who would receive an email for the given filters: people count plus a capped list',
   })
-  @ApiQuery({
-    name: 'audience',
-    required: false,
-    type: String,
-    description: 'One of REMINDER_AUDIENCE_VALUES. Defaults to registration_fee_unpaid.',
-  })
-  async getAudience(
-    @Param('programId') programId: string,
-    @Query('audience') audience?: string,
-  ) {
-    return this.reminderService.previewAudience(programId, audience);
+  async getAudience(@Param('programId') programId: string, @Body() dto: ReminderAudienceRequestDto) {
+    return this.reminderService.previewAudience(programId, dto.filters);
   }
 
   /**
@@ -70,24 +68,26 @@ export class ParticipantRemindersController {
    * it renders the tokens and returns text, and writes nothing.
    */
   @Post(':programId/reminders/preview')
-  @UseGuards(JwtAuthGuard, RolesGuard, AdminScopeGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, AdminScopeGuard, AdminPermissionGuard)
   @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @ScopedBy('program', 'programId')
+  @RequiresProgramPermission(PARTICIPANT_EMAIL_READ_PERMISSIONS)
   @ApiBearerAuth()
   @ApiOperation({
     summary: 'Render a draft subject/body against the first real recipient (sends nothing)',
   })
   async previewMessage(
     @Param('programId') programId: string,
-    @Body() dto: CreateParticipantReminderDto,
+    @Body() dto: PreviewParticipantEmailDto,
   ) {
-    return this.reminderService.previewMessage(programId, dto.subject, dto.body, dto.audience);
+    return this.reminderService.previewMessage(programId, dto.subject, dto.body, dto.filters);
   }
 
   @Get(':programId/reminders')
-  @UseGuards(JwtAuthGuard, RolesGuard, AdminScopeGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, AdminScopeGuard, AdminPermissionGuard)
   @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @ScopedBy('program', 'programId')
+  @RequiresProgramPermission(PARTICIPANT_EMAIL_READ_PERMISSIONS)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'List participant reminders for a program, paginated and filterable' })
   @ApiQuery({ name: 'page', required: false, type: Number })
@@ -110,9 +110,10 @@ export class ParticipantRemindersController {
   }
 
   @Get(':programId/reminders/:id')
-  @UseGuards(JwtAuthGuard, RolesGuard, AdminScopeGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, AdminScopeGuard, AdminPermissionGuard)
   @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @ScopedBy('program', 'programId')
+  @RequiresProgramPermission(PARTICIPANT_EMAIL_READ_PERMISSIONS)
   @ApiBearerAuth()
   @ApiOperation({
     summary: 'One reminder plus its per-recipient delivery log',
@@ -129,7 +130,7 @@ export class ParticipantRemindersController {
   @RequiresProgramPermission(REMINDER_WRITE_PERMISSIONS)
   @ApiBearerAuth()
   @ApiOperation({
-    summary: 'Create a reminder — a draft, or scheduled when scheduledAt is given',
+    summary: 'Create an email: a draft, or scheduled when sendNow/scheduledAt is given (needs expectedCount)',
   })
   async create(
     @Param('programId') programId: string,
@@ -147,7 +148,7 @@ export class ParticipantRemindersController {
   @RequiresProgramPermission(REMINDER_WRITE_PERMISSIONS)
   @ApiBearerAuth()
   @ApiOperation({
-    summary: 'Edit a draft or still-scheduled reminder, or (re)set its send time',
+    summary: 'Edit a draft, scheduled or failed email, or (re)set its send time (needs expectedCount)',
   })
   async update(
     @Param('programId') programId: string,
@@ -165,7 +166,7 @@ export class ParticipantRemindersController {
   @RequiresProgramPermission(REMINDER_WRITE_PERMISSIONS)
   @ApiBearerAuth()
   @ApiOperation({
-    summary: 'Cancel a scheduled reminder before it sends (409 once it is sending)',
+    summary: 'Cancel a draft, scheduled, failed or sending email (sending: the rest of the audience is not sent; 409 once sent or cancelled)',
   })
   async cancel(@Param('programId') programId: string, @Param('id') reminderId: string) {
     return this.reminderService.cancel(programId, reminderId);

@@ -1,62 +1,90 @@
 // src/modules/reminders/application/services/participant-reminder-dispatch.service.ts
-import { Injectable, Logger } from '@nestjs/common';
+import { createHash } from 'crypto';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
 import { CronLockService } from '@shared/infrastructure/database/cron-lock.service';
 import { RabbitMQProducerService } from '@shared/infrastructure/rabbitmq/rabbitmq-producer.service';
 import { buildParticipantPaymentsUrl } from '@modules/payments/application/utils/participant-dashboard-url.util';
+import { ApplicationFilters } from '@modules/applications/infrastructure/persistence/application-filters';
+import { SUPPORT_EMAIL } from '../../../../common/constants';
 import { ParticipantReminderDispatchPayload } from '../../../../common/types/events';
 import { ParticipantReminderRepository } from '../../infrastructure/persistence/participant-reminder.repository';
 import { ParticipantReminderSendRepository } from '../../infrastructure/persistence/participant-reminder-send.repository';
-import { ReminderAudienceRegistry } from './reminder-audience.registry';
-import { REMINDER_AUDIENCES } from '../../reminder.constants';
+import { DRIP_BATCH_SIZE, REMINDER_STATUS } from '../../reminder.constants';
+import { ParticipantEmailAudienceService } from './participant-email-audience.service';
+import { assertFundingFilterAllowed } from './funding-embargo';
+import { evaluateClaimRules, isDeliveryFailing } from './reminder-claim-rules';
 
-/** Belt on the braces: no single tick can fan out an unbounded number of reminders. */
+/** Belt on the braces: no single tick can claim or drip an unbounded number of emails. */
 const MAX_REMINDERS_PER_TICK = 20;
 
-export interface ReminderDispatchOutcome {
-  reminderId: string;
-  result: 'sent' | 'empty_audience' | 'not_claimed';
-  recipientCount: number;
+const PROGRAM_SELECT = {
+  name: true,
+  brandId: true,
+  contactEmail: true,
+  fundingResultsAnnouncedAt: true,
+  brand: {
+    select: {
+      name: true,
+      websiteUrl: true,
+      landingUrl: true,
+      primaryColor: true,
+      logoUrl: true,
+      settings: { select: { supportEmail: true } },
+    },
+  },
+} as const;
+
+const DRIP_TX_TIMEOUT_MS = 30_000;
+const TX_MAX_WAIT_MS = 10_000;
+// Shorter than the tx, so a broker outage fails inside it instead of publishing after a rollback.
+const PUBLISH_TIMEOUT_MS = 10_000;
+const PREPARE_FAILED = 'Could not prepare the recipients, please reschedule';
+const DELIVERY_FAILING = 'Most sends are failing, check email delivery and reschedule';
+
+/**
+ * Stable identity of one drip batch: the same reminder and the same people in
+ * the same order, nothing else. services/notification dedupes on the AMQP
+ * messageId, so a republished batch (crash before markPublished) is recognised
+ * even if the name, reply-to or brand text changed in between.
+ */
+export function buildBatchMessageId(reminderId: string, participantIds: string[]): string {
+  const digest = createHash('sha256').update(participantIds.join(',')).digest('hex');
+  return `participant-reminder:${reminderId}:${digest}`;
 }
 
 /**
- * Sends participant reminders that an admin scheduled.
+ * Sends participant emails that an admin scheduled. Each minute, under one
+ * cron lock, a tick does two things in order.
  *
- * ── Idempotency ─────────────────────────────────────────────────────────────
- * Everything below hangs off one atomic claim:
+ * 1. Claim. Every due `scheduled` email is claimed with one atomic
+ *    `UPDATE ... WHERE status = 'scheduled'`, so of any number of concurrent
+ *    dispatchers exactly one wins. The winner resolves the audience and checks
+ *    the rules (FF embargo, 20000 cap, growth hold since confirmedCount). A
+ *    rule failure ends the email as `failed` with the reason (scheduled →
+ *    sending → failed in one step). Otherwise ONE transaction writes a `queued`
+ *    send row per recipient and sets audienceCount (see queueAudience); the
+ *    email stays `sending`. An empty audience goes straight to `sent` with 0.
+ * 2. Drip. At most DRIP_BATCH_SIZE recipients are published per tick across ALL
+ *    sending emails, oldest first, so a bulk send cannot hold up another email.
+ *    Per email the batch runs in a transaction that locks the reminder row and
+ *    proceeds only if it is still `sending` (a cancel waits for the lock):
+ *    first stop the email if most resolved sends failed (SES-outage breaker:
+ *    >= 100 resolved and > 50% failed), else take queued rows, drop and cancel
+ *    people deactivated since queuing, publish, flip them queued → pending. A crash between the
+ *    last two republishes the same batch with the same messageId (notification
+ *    dedupes on it); a failed publish leaves the rows queued for the next tick.
+ *    With no queued rows left the email becomes `sent` with the count of
+ *    non-cancelled rows, or `failed` if audienceCount was never set (queuing
+ *    did not complete). Cancelling a `sending` email cancels the remaining
+ *    queued rows; rows already `pending` are out and stay as they are.
  *
- *     UPDATE participant_reminders
- *        SET status = 'sending', dispatched_at = now()
- *      WHERE id = $1 AND status = 'scheduled'
- *
- * A single UPDATE with a status predicate is atomic in Postgres, so of any
- * number of concurrent dispatchers — an overlapping tick, a second replica, a
- * restart racing itself — exactly one sees a row count of 1 and is allowed to
- * publish. Every other caller sees 0 and returns immediately. The audience
- * snapshot, the pending rows and the publish all happen strictly AFTER the
- * claim has been won.
- *
- * A process that dies mid-fan-out leaves the row in `sending`, and nothing ever
- * re-claims it: findDueIds only selects `scheduled`. That is a deliberate
- * choice of at-most-once over at-least-once. A stuck `sending` row is visible
- * on the admin screen and can be reasoned about; a duplicate blast to a few
- * thousand participants cannot be taken back. There is a second, independent
- * guard behind that anyway: the (reminder_id, participant_id) unique index, and
- * services/notification's own payload-level dedupe in
- * NotificationIdempotencyService.
- *
- * ── Scheduling semantics ────────────────────────────────────────────────────
- * scheduled_at is an absolute instant (the API rejects offset-less input, so
- * the WIB wall clock an admin picked is the instant that got stored). The tick
- * runs every minute and claims everything with scheduled_at <= now, so the
- * guarantee is "at or shortly after the chosen minute", never before it.
+ * A claimed email is never re-claimed (only `scheduled` is), but unlike the old
+ * single-shot send it does resume: its queued rows are the durable to-do list.
  *
  * HTTP-app-only: RemindersModule is imported only by the root AppModule, never
- * by the RMQ consumer bootstrap modules (see src/bootstrap/*.ts), and those
- * consumer containers do not import ScheduleModule either — so @Cron is inert
- * there even if that ever changes. Mirrors the precedent documented on
- * PaymentReconciliationService.runScheduledReconciliation.
+ * by the RMQ consumer bootstrap modules, so @Cron registers exactly once.
  */
 @Injectable()
 export class ParticipantReminderDispatchService {
@@ -66,155 +94,161 @@ export class ParticipantReminderDispatchService {
     private readonly prisma: PrismaService,
     private readonly reminderRepo: ParticipantReminderRepository,
     private readonly sendRepo: ParticipantReminderSendRepository,
-    private readonly audienceRegistry: ReminderAudienceRegistry,
+    private readonly audience: ParticipantEmailAudienceService,
     private readonly rabbitmqProducer: RabbitMQProducerService,
     private readonly cronLock: CronLockService,
   ) {}
 
-  // dispatchOne() already claims each reminder with its own guard (the
-  // strongest of any cron in this codebase), so two replicas can't
-  // double-dispatch the same reminder - but without the lock every replica
-  // would still separately scan and attempt-claim the full due set every
-  // minute. Kept for defence in depth rather than removed now that the lock
-  // exists.
   @Cron(CronExpression.EVERY_MINUTE)
   async runScheduledDispatch(): Promise<void> {
     await this.cronLock.runExclusive('participant-reminder-dispatch', async () => {
       try {
-        const outcomes = await this.dispatchDue();
-        if (outcomes.length === 0) return;
-
-        const sent = outcomes.filter((outcome) => outcome.result === 'sent').length;
-        const empty = outcomes.filter((outcome) => outcome.result === 'empty_audience').length;
-        const notClaimed = outcomes.filter((outcome) => outcome.result === 'not_claimed').length;
-        this.logger.log(
-          `[participant-reminder] due=${outcomes.length} sent=${sent} emptyAudience=${empty} notClaimed=${notClaimed}`,
-        );
+        await this.dispatchDue();
       } catch (error) {
-        this.logger.error(
-          `[participant-reminder] scheduled dispatch failed: ${toErrorMessage(error)}`,
-        );
+        this.logger.error(`[participant-reminder] scheduled dispatch failed: ${toErrorMessage(error)}`);
       }
     });
   }
 
-  async dispatchDue(now: Date = new Date()): Promise<ReminderDispatchOutcome[]> {
-    const dueIds = await this.reminderRepo.findDueIds(now, MAX_REMINDERS_PER_TICK);
-    const outcomes: ReminderDispatchOutcome[] = [];
+  async dispatchDue(now: Date = new Date()): Promise<void> {
+    // Sequential and individually guarded: one email that blows up must not
+    // cost every other email in the same minute.
+    for (const id of await this.reminderRepo.findDueIds(now, MAX_REMINDERS_PER_TICK)) {
+      await this.guarded('claim', id, () => this.claimAndQueue(id, now));
+    }
+    // Every take is a full DRIP_BATCH_SIZE, so a retried take (failed commit) is
+    // identical and keeps its messageId. That fixes the budget in whole takes.
+    const tick = { published: 0 };
+    for (const id of await this.reminderRepo.findSendingIds(MAX_REMINDERS_PER_TICK)) {
+      if (tick.published > 0) break;
+      await this.guarded('drip', id, () => this.dripBatch(id, tick));
+    }
+  }
 
-    // Sequential and individually guarded: one reminder that blows up must not
-    // cost every other reminder due in the same minute.
-    for (const reminderId of dueIds) {
+  private async guarded(step: string, id: string, fn: () => Promise<void>): Promise<void> {
+    try {
+      await fn();
+    } catch (error) {
+      this.logger.error(`[participant-reminder] ${step} failed reminder=${id}: ${toErrorMessage(error)}`);
+    }
+  }
+
+  private async claimAndQueue(id: string, now: Date): Promise<void> {
+    const reminder = await this.reminderRepo.claimForSending(id);
+    if (!reminder) return; // cancelled a moment ago, or another dispatcher won: both correct.
+
+    try {
+      const program = await this.prisma.program.findUnique({
+        where: { id: reminder.programId },
+        select: PROGRAM_SELECT,
+      });
+      if (!program) return await this.reminderRepo.markFailed(id, 'Program not found');
+
+      const filters = (reminder.filters ?? {}) as ApplicationFilters;
       try {
-        outcomes.push(await this.dispatchOne(reminderId));
+        assertFundingFilterAllowed(filters, program.fundingResultsAnnouncedAt, now);
       } catch (error) {
-        this.logger.error(
-          `[participant-reminder] dispatch failed reminder=${reminderId}: ${toErrorMessage(error)}`,
-        );
+        if (!(error instanceof BadRequestException)) throw error;
+        return await this.reminderRepo.markFailed(id, error.message);
       }
-    }
 
-    return outcomes;
+      const recipients = await this.audience.findRecipients(reminder.programId, filters);
+      const failure = evaluateClaimRules(recipients.length, reminder.confirmedCount);
+      if (failure) {
+        this.logger.warn(`[participant-reminder] reminder=${id} failed at claim: ${failure}`);
+        return await this.reminderRepo.markFailed(id, failure);
+      }
+      if (recipients.length === 0) return await this.reminderRepo.markSent(id, 0);
+
+      await this.sendRepo.queueAudience(id, reminder.programId, recipients);
+    } catch (error) {
+      // Claimed but never queued: close it out rather than leave a `sending` email that drips nothing.
+      this.logger.error(`[participant-reminder] claim of reminder=${id} failed: ${toErrorMessage(error)}`);
+      await this.reminderRepo.markFailed(id, PREPARE_FAILED);
+    }
   }
 
-  async dispatchOne(reminderId: string): Promise<ReminderDispatchOutcome> {
-    const reminder = await this.reminderRepo.claimForSending(reminderId);
-    if (!reminder) {
-      // Cancelled a moment ago, or another dispatcher got there first. Both are
-      // correct outcomes, not errors.
-      return { reminderId, result: 'not_claimed', recipientCount: 0 };
-    }
+  /** Publishes one full take of an email's queued rows; counts them against the tick as soon as they are emitted. */
+  private async dripBatch(id: string, tick: { published: number }): Promise<void> {
+    await this.prisma.$transaction(
+      async (tx) => {
+        const [locked] = await tx.$queryRaw<Array<{ status: string }>>`
+          SELECT status FROM participant_reminders WHERE id = ${id}::uuid FOR UPDATE`;
+        if (locked?.status !== REMINDER_STATUS.SENDING) return; // cancelled while we waited
 
-    const audience = reminder.audience ?? REMINDER_AUDIENCES.REGISTRATION_FEE_UNPAID;
-    const recipients = await this.audienceRegistry.resolve(audience).findRecipients(reminder.programId);
+        const reminder = await this.reminderRepo.findById(id, tx);
+        if (!reminder) return;
 
-    if (recipients.length === 0) {
-      // Everyone paid between scheduling and the send time, or the program has
-      // no registration fee configured at all. Record it and send nothing —
-      // an empty audience is a normal outcome, not a failure.
-      await this.reminderRepo.markSent(reminder.id, 0);
-      this.logger.log(
-        `[participant-reminder] reminder=${reminder.id} program=${reminder.programId} ` +
-          `dispatched with 0 recipients — nothing sent`,
-      );
-      return { reminderId, result: 'empty_audience', recipientCount: 0 };
-    }
+        // SES-outage breaker: don't keep burning the audience into a provider that is rejecting it.
+        const { sent, failed } = await this.sendRepo.countResolved(id, tx);
+        if (isDeliveryFailing(sent, failed)) {
+          this.logger.warn(`[participant-reminder] reminder=${id} stopped: ${failed} of ${sent + failed} sends failed`);
+          await this.reminderRepo.markFailed(id, DELIVERY_FAILING, tx);
+          await this.sendRepo.cancelQueued(id, tx);
+          return;
+        }
 
-    // Record the intended recipients BEFORE publishing, so "who was supposed to
-    // get this?" is answerable even if the publish below fails, the broker is
-    // down, or services/notification never reports back. The outcomes are
-    // filled in later by ReminderSendResultsController.
-    await this.recordPendingSends(reminder.id, reminder.programId, recipients);
+        const { participantIds, recipients } = await this.sendRepo.takeQueued(id, DRIP_BATCH_SIZE, tx);
+        if (participantIds.length === 0) {
+          if (reminder.audienceCount === null) {
+            await this.reminderRepo.markFailed(id, PREPARE_FAILED, tx);
+          } else {
+            await this.reminderRepo.markSent(id, await this.sendRepo.countNonCancelled(id, tx), tx);
+          }
+          return;
+        }
 
-    const program = await this.prisma.program.findUnique({
-      where: { id: reminder.programId },
-      select: {
-        name: true,
-        brandId: true,
-        brand: { select: { name: true, websiteUrl: true, landingUrl: true } },
+        // Everyone in the batch was deactivated since queuing (takeQueued cancelled them): nothing to publish.
+        if (recipients.length === 0) return;
+
+        const program = await this.prisma.program.findUnique({
+          where: { id: reminder.programId },
+          select: PROGRAM_SELECT,
+        });
+        if (!program) {
+          await this.reminderRepo.markFailed(id, 'Program not found', tx);
+          await this.sendRepo.cancelQueued(id, tx);
+          return;
+        }
+
+        const payload: ParticipantReminderDispatchPayload = {
+          reminderId: id,
+          programId: reminder.programId,
+          programName: program.name,
+          brandId: program.brandId,
+          subject: reminder.subject,
+          body: reminder.body,
+          bodyFormat: 'html',
+          paymentsUrl: buildParticipantPaymentsUrl(program.brand),
+          replyTo: firstNonBlank(program.brand?.settings?.supportEmail, program.contactEmail) ?? SUPPORT_EMAIL,
+          allowFallback: false,
+          footerReason: `You're receiving this because you registered for ${program.name}.`,
+          recipients,
+          brand: program.brand
+            ? {
+                name: program.brand.name,
+                websiteUrl: program.brand.websiteUrl,
+                primaryColor: program.brand.primaryColor,
+                logoUrl: program.brand.logoUrl,
+              }
+            : null,
+        };
+
+        // A publish failure throws, rolling back: rows stay queued and the next tick retries the same batch.
+        await this.rabbitmqProducer.emit('reminder.participant.dispatch', payload, {
+          messageId: buildBatchMessageId(id, participantIds),
+          timeout: PUBLISH_TIMEOUT_MS,
+        });
+        tick.published += recipients.length;
+        await this.sendRepo.markPublished(id, recipients.map((recipient) => recipient.participantId), tx);
       },
-    });
-
-    const payload: ParticipantReminderDispatchPayload = {
-      reminderId: reminder.id,
-      programId: reminder.programId,
-      programName: program?.name ?? '',
-      brandId: program?.brandId ?? null,
-      audience: reminder.audience ?? REMINDER_AUDIENCES.REGISTRATION_FEE_UNPAID,
-      // Sent as templates, substituted per recipient by services/notification.
-      subject: reminder.subject,
-      body: reminder.body,
-      paymentsUrl: buildParticipantPaymentsUrl(program?.brand),
-      recipients,
-      brand: program?.brand
-        ? { name: program.brand.name, websiteUrl: program.brand.websiteUrl }
-        : null,
-    };
-
-    try {
-      await this.rabbitmqProducer.emit('reminder.participant.dispatch', payload);
-    } catch (error) {
-      // The claim is already committed and the pending rows already written, so
-      // a publish failure must not be retried by flipping the row back to
-      // `scheduled` — that would risk a double send if the publish actually
-      // landed. The reminder is closed out as sent-with-pending-rows, which is
-      // exactly what "outcome unknown" looks like on the admin screen.
-      this.logger.error(
-        `[participant-reminder] failed to publish reminder.participant.dispatch for reminder=${reminder.id}`,
-        error instanceof Error ? error.stack : String(error),
-      );
-    }
-
-    await this.reminderRepo.markSent(reminder.id, recipients.length);
-
-    this.logger.log(
-      `[participant-reminder] reminder=${reminder.id} program=${reminder.programId} ` +
-        `audience=${reminder.audience} recipients=${recipients.length} dispatched`,
+      { timeout: DRIP_TX_TIMEOUT_MS, maxWait: TX_MAX_WAIT_MS },
     );
-
-    return { reminderId, result: 'sent', recipientCount: recipients.length };
   }
+}
 
-  /**
-   * Best-effort: the audit log exists to explain the send, so it must never be
-   * what stops one. A failure here is logged and the dispatch continues — the
-   * reminder still goes out, it just goes out unlogged, which is strictly no
-   * worse than the manual CSV blast this replaces.
-   */
-  private async recordPendingSends(
-    reminderId: string,
-    programId: string,
-    recipients: ParticipantReminderDispatchPayload['recipients'],
-  ): Promise<void> {
-    try {
-      await this.sendRepo.markPending(reminderId, programId, recipients);
-    } catch (error) {
-      this.logger.error(
-        `[participant-reminder] failed to record ${recipients.length} pending send rows for reminder=${reminderId}`,
-        error instanceof Error ? error.stack : String(error),
-      );
-    }
-  }
+function firstNonBlank(...values: Array<string | null | undefined>): string | undefined {
+  return values.map((value) => value?.trim()).find((value): value is string => !!value);
 }
 
 function toErrorMessage(error: unknown): string {
