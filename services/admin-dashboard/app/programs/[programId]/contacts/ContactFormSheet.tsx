@@ -51,10 +51,10 @@ function ContactForm({ open, contact, onOpenChange, onSaved }: Props) {
     setSaving(true);
     try {
       if (contact) {
-        // ponytail: a cleared type or country is not sent, so it can't be blanked here. Add a clear option when asked.
+        // Blank fields are left out of the PATCH, so a field can be changed here but not cleared.
         await updatePartnerContact(contact.id, {
-          name: name.trim(),
-          institution: institution.trim(),
+          ...(name.trim() ? { name: name.trim() } : {}),
+          ...(institution.trim() ? { institution: institution.trim() } : {}),
           ...(type ? { type } : {}),
           ...(country ? { country } : {}),
         });
@@ -72,7 +72,7 @@ function ContactForm({ open, contact, onOpenChange, onSaved }: Props) {
       ]);
       const outcome = results[0];
       if (outcome?.outcome === "added") onSaved("Contact added.");
-      else if (outcome?.outcome === "updated") onSaved("This address was already on the list. Its details were updated.");
+      else if (outcome?.outcome === "updated") onSaved("Already on the list; empty fields were filled in.");
       else if (outcome?.outcome === "skipped") {
         setError(`Skipped: ${outcome.reason ? SKIP_REASON_LABELS[outcome.reason] : "not added"}.`);
       } else setError("Could not save this contact. Try again.");
@@ -124,6 +124,7 @@ function ContactForm({ open, contact, onOpenChange, onSaved }: Props) {
               ))}
             </Select>
           </div>
+          {contact && <p className="text-xs text-zinc-500">Fields can be changed here but not cleared.</p>}
           {error && (
             <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>
           )}

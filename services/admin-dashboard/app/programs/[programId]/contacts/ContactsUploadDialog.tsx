@@ -6,11 +6,11 @@ import { Upload } from "lucide-react";
 import { Button } from "@/src/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/src/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/src/ui/table";
+import { chunkContacts } from "@/lib/chunk-contacts";
 import { parseContactsFile, type ContactRow } from "@/lib/parse-contacts-file";
 import { addPartnerContacts, type AddResult } from "@/lib/partner-contacts-api";
 import { UploadSummary } from "./UploadSummary";
 
-const CHUNK_SIZE = 500;
 const PREVIEW_ROWS = 20;
 
 type Props = { open: boolean; onOpenChange: (open: boolean) => void; onDone: () => void };
@@ -58,11 +58,13 @@ export function ContactsUploadDialog({ open, onOpenChange, onDone }: Props) {
     const collected: AddResult[] = [];
     setResults(collected);
     try {
-      for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
-        const response = await addPartnerContacts(rows.slice(i, i + CHUNK_SIZE));
+      let sent = 0;
+      for (const chunk of chunkContacts(rows)) {
+        const response = await addPartnerContacts(chunk);
         collected.push(...response.results);
         setResults([...collected]);
-        setSentRows(Math.min(i + CHUNK_SIZE, rows.length));
+        sent += chunk.length;
+        setSentRows(sent);
       }
     } catch (err) {
       setStopError(err instanceof Error ? err.message : "The request failed.");
