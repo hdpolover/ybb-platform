@@ -111,6 +111,8 @@ export interface ParticipantReminderRecipient {
 export interface ParticipantReminderBrand {
   name: string | null;
   websiteUrl: string | null;
+  primaryColor: string | null;
+  logoUrl: string | null;
 }
 
 export interface ParticipantReminderDispatchPayload {

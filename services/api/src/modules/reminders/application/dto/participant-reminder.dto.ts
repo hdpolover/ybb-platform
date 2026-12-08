@@ -91,7 +91,7 @@ export class ParticipantReminderSendResponseDto {
   participantName: string;
   /** The address the email was actually addressed to, as of dispatch time. */
   email: string;
-  status: 'pending' | 'sent' | 'failed';
+  status: 'queued' | 'pending' | 'sent' | 'failed' | 'cancelled';
   providerMessageId: string | null;
   errorMessage: string | null;
   attemptCount: number;
@@ -100,9 +100,11 @@ export class ParticipantReminderSendResponseDto {
 
 export class ParticipantReminderSendSummaryDto {
   total: number;
+  queued: number;
   pending: number;
   sent: number;
   failed: number;
+  cancelled: number;
 }
 
 export class ParticipantReminderResponseDto {

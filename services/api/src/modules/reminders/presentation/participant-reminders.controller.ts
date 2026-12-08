@@ -30,11 +30,12 @@ import {
 
 /**
  * Every route here is admin-only (JWT + role guard) and no route that can cause
- * mail to be sent is a GET. Scheduling is a POST/PUT that writes a future send
+ * mail to be sent is a GET. Scheduling is a POST/PUT that writes a send
  * time; the actual fan-out happens later, in-process, from
- * ParticipantReminderDispatchService's cron. There is deliberately no
- * "send now" endpoint — the whole point of the feature is that a human picked
- * the moment and could still change their mind.
+ * ParticipantReminderDispatchService's cron. `sendNow` on create/update only
+ * schedules for the current moment: the next cron tick (within a minute) claims
+ * it and drips it out, 200 recipients a minute, so nothing is sent inside the
+ * request. Cancel stays possible while an email is sending.
  */
 // Mirrored by programWritePermissions.reminders in
 // services/admin-dashboard/lib/admin-access.ts; keep the two in step.
@@ -165,7 +166,7 @@ export class ParticipantRemindersController {
   @RequiresProgramPermission(REMINDER_WRITE_PERMISSIONS)
   @ApiBearerAuth()
   @ApiOperation({
-    summary: 'Cancel a scheduled reminder before it sends (409 once it is sending)',
+    summary: 'Cancel a draft, scheduled, failed or sending email (sending: the rest of the audience is not sent; 409 once sent or cancelled)',
   })
   async cancel(@Param('programId') programId: string, @Param('id') reminderId: string) {
     return this.reminderService.cancel(programId, reminderId);

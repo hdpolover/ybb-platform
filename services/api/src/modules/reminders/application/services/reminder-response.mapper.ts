@@ -12,9 +12,11 @@ export type ReminderRow = Omit<ParticipantReminderResponseDto, 'summary' | 'stat
 
 export const EMPTY_SUMMARY: ParticipantReminderSendSummaryDto = {
   total: 0,
+  queued: 0,
   pending: 0,
   sent: 0,
   failed: 0,
+  cancelled: 0,
 };
 
 export function toResponse(

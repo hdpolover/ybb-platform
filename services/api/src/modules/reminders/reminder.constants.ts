@@ -64,6 +64,9 @@ export const MAX_EMAIL_RECIPIENTS = 20000;
 export const LARGE_AUDIENCE_THRESHOLD = 1000;
 /** Recipients released to the notification queue per drip tick. */
 export const DRIP_BATCH_SIZE = 200;
+/** SES-outage breaker: stop an email once this many sends have resolved and more than the ratio failed. */
+export const FAILURE_BREAKER_MIN_RESOLVED = 100;
+export const FAILURE_BREAKER_RATIO = 0.5;
 export const MAX_EMAIL_BODY_LENGTH = 200000;
 /** Live audience may exceed the confirmed count by this much before dispatch is held. */
 export const GROWTH_HOLD_MIN_INCREASE = 100;

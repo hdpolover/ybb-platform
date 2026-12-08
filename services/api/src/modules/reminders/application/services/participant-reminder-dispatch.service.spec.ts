@@ -86,11 +86,14 @@ function build(opts: Opts = {}) {
       rs.forEach((r) => sends.set(r.participantId, { id: r.participantId, status: 'queued', recipient: r }));
       row.audienceCount = rs.length;
     }),
-    takeQueued: jest.fn(async (_id: string, limit: number) =>
-      row.status !== 'sending'
-        ? []
-        : [...sends.values()].filter((s) => s.status === 'queued').slice(0, limit).map((s) => s.recipient),
-    ),
+    takeQueued: jest.fn(async (_id: string, limit: number) => {
+      const recipients =
+        row.status !== 'sending'
+          ? []
+          : [...sends.values()].filter((s) => s.status === 'queued').slice(0, limit).map((s) => s.recipient);
+      return { recipients, participantIds: recipients.map((r) => r.participantId) };
+    }),
+    countResolved: jest.fn().mockResolvedValue({ sent: 0, failed: 0 }),
     markPublished: jest.fn(async (_id: string, ids: string[]) => {
       ids.forEach((id) => {
         const s = sends.get(id);
@@ -178,9 +181,10 @@ describe('ParticipantReminderDispatchService', () => {
       contactEmail: 'other@example.com',
       brand: { ...PROGRAM.brand, settings: { supportEmail: 'new@example.com' } },
     });
-    sendRepo.takeQueued.mockImplementationOnce(async () =>
-      people(5).map((p) => ({ ...p, fullName: 'Changed Name' })),
-    );
+    sendRepo.takeQueued.mockImplementationOnce(async () => ({
+      recipients: people(5).map((p) => ({ ...p, fullName: 'Changed Name' })),
+      participantIds: people(5).map((p) => p.participantId),
+    }));
     await service.dispatchDue(NOW);
 
     expect(emit.mock.calls[1][1].replyTo).toBe('new@example.com');
@@ -258,9 +262,11 @@ describe('ParticipantReminderDispatchService', () => {
         markSent: jest.fn(async (id: string) => void finished.push(id)),
       };
       const sendRepo = {
-        takeQueued: jest.fn(async (id: string, limit: number) =>
-          people(Math.min(queued[id], limit)).map((p) => ({ ...p, participantId: `${id}-${p.participantId}` })),
-        ),
+        takeQueued: jest.fn(async (id: string, limit: number) => {
+          const recipients = people(Math.min(queued[id], limit)).map((p) => ({ ...p, participantId: `${id}-${p.participantId}` }));
+          return { recipients, participantIds: recipients.map((r) => r.participantId) };
+        }),
+        countResolved: jest.fn().mockResolvedValue({ sent: 0, failed: 0 }),
         markPublished: jest.fn(async (id: string, ids: string[]) => void (queued[id] -= ids.length)),
         countNonCancelled: jest.fn().mockResolvedValue(150),
       };

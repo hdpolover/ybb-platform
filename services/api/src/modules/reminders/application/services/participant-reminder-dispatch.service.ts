@@ -14,7 +14,7 @@ import { ParticipantReminderSendRepository } from '../../infrastructure/persiste
 import { DRIP_BATCH_SIZE, REMINDER_STATUS } from '../../reminder.constants';
 import { ParticipantEmailAudienceService } from './participant-email-audience.service';
 import { assertFundingFilterAllowed } from './funding-embargo';
-import { evaluateClaimRules } from './reminder-claim-rules';
+import { evaluateClaimRules, isDeliveryFailing } from './reminder-claim-rules';
 
 /** Belt on the braces: no single tick can claim or drip an unbounded number of emails. */
 const MAX_REMINDERS_PER_TICK = 20;
@@ -29,6 +29,8 @@ const PROGRAM_SELECT = {
       name: true,
       websiteUrl: true,
       landingUrl: true,
+      primaryColor: true,
+      logoUrl: true,
       settings: { select: { supportEmail: true } },
     },
   },
@@ -39,6 +41,7 @@ const TX_MAX_WAIT_MS = 10_000;
 // Shorter than the tx, so a broker outage fails inside it instead of publishing after a rollback.
 const PUBLISH_TIMEOUT_MS = 10_000;
 const PREPARE_FAILED = 'Could not prepare the recipients, please reschedule';
+const DELIVERY_FAILING = 'Most sends are failing, check email delivery and reschedule';
 
 /**
  * Stable identity of one drip batch: the same reminder and the same people in
@@ -67,7 +70,9 @@ export function buildBatchMessageId(reminderId: string, participantIds: string[]
  *    sending emails, oldest first, so a bulk send cannot hold up another email.
  *    Per email the batch runs in a transaction that locks the reminder row and
  *    proceeds only if it is still `sending` (a cancel waits for the lock):
- *    take queued rows, publish, flip them queued → pending. A crash between the
+ *    first stop the email if most resolved sends failed (SES-outage breaker:
+ *    >= 100 resolved and > 50% failed), else take queued rows, drop and cancel
+ *    people deactivated since queuing, publish, flip them queued → pending. A crash between the
  *    last two republishes the same batch with the same messageId (notification
  *    dedupes on it); a failed publish leaves the rows queued for the next tick.
  *    With no queued rows left the email becomes `sent` with the count of
@@ -174,8 +179,17 @@ export class ParticipantReminderDispatchService {
         const reminder = await this.reminderRepo.findById(id, tx);
         if (!reminder) return;
 
-        const batch = await this.sendRepo.takeQueued(id, DRIP_BATCH_SIZE, tx);
-        if (batch.length === 0) {
+        // SES-outage breaker: don't keep burning the audience into a provider that is rejecting it.
+        const { sent, failed } = await this.sendRepo.countResolved(id, tx);
+        if (isDeliveryFailing(sent, failed)) {
+          this.logger.warn(`[participant-reminder] reminder=${id} stopped: ${failed} of ${sent + failed} sends failed`);
+          await this.reminderRepo.markFailed(id, DELIVERY_FAILING, tx);
+          await this.sendRepo.cancelQueued(id, tx);
+          return;
+        }
+
+        const { participantIds, recipients } = await this.sendRepo.takeQueued(id, DRIP_BATCH_SIZE, tx);
+        if (participantIds.length === 0) {
           if (reminder.audienceCount === null) {
             await this.reminderRepo.markFailed(id, PREPARE_FAILED, tx);
           } else {
@@ -183,6 +197,9 @@ export class ParticipantReminderDispatchService {
           }
           return;
         }
+
+        // Everyone in the batch was deactivated since queuing (takeQueued cancelled them): nothing to publish.
+        if (recipients.length === 0) return;
 
         const program = await this.prisma.program.findUnique({
           where: { id: reminder.programId },
@@ -206,18 +223,24 @@ export class ParticipantReminderDispatchService {
           replyTo: firstNonBlank(program.brand?.settings?.supportEmail, program.contactEmail) ?? SUPPORT_EMAIL,
           allowFallback: false,
           footerReason: `You're receiving this because you registered for ${program.name}.`,
-          recipients: batch,
-          brand: program.brand ? { name: program.brand.name, websiteUrl: program.brand.websiteUrl } : null,
+          recipients,
+          brand: program.brand
+            ? {
+                name: program.brand.name,
+                websiteUrl: program.brand.websiteUrl,
+                primaryColor: program.brand.primaryColor,
+                logoUrl: program.brand.logoUrl,
+              }
+            : null,
         };
 
-        const participantIds = batch.map((recipient) => recipient.participantId);
         // A publish failure throws, rolling back: rows stay queued and the next tick retries the same batch.
         await this.rabbitmqProducer.emit('reminder.participant.dispatch', payload, {
           messageId: buildBatchMessageId(id, participantIds),
           timeout: PUBLISH_TIMEOUT_MS,
         });
-        tick.published += batch.length;
-        await this.sendRepo.markPublished(id, participantIds, tx);
+        tick.published += recipients.length;
+        await this.sendRepo.markPublished(id, recipients.map((recipient) => recipient.participantId), tx);
       },
       { timeout: DRIP_TX_TIMEOUT_MS, maxWait: TX_MAX_WAIT_MS },
     );

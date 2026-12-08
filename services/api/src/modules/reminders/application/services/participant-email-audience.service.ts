@@ -28,8 +28,9 @@ const AUDIENCE_ROW_SELECT = {
   },
 } satisfies Prisma.ParticipantApplicationSelect;
 
-// count() only needs the email to dedupe; skip personalData for what can be 20k rows.
+// count() and preview() only need the email to dedupe (id to load the listed few); skip personalData for what can be 20k rows.
 const COUNT_ROW_SELECT = {
+  id: true,
   participant: { select: { user: { select: { email: true } } } },
 } satisfies Prisma.ParticipantApplicationSelect;
 
@@ -61,12 +62,7 @@ export class ParticipantEmailAudienceService {
 
   /** People, not applications: equals findRecipients().length for the same filters. */
   async count(programId: string, filters: ApplicationFilters): Promise<number> {
-    const rows = await this.readPrisma.participantApplication.findMany({
-      where: this.buildWhere(programId, filters),
-      select: COUNT_ROW_SELECT,
-      orderBy: AUDIENCE_ORDER,
-    });
-    return uniqueByEmail(rows).length;
+    return (await this.loadPeopleHeads(programId, filters)).length;
   }
 
   async preview(
@@ -74,8 +70,14 @@ export class ParticipantEmailAudienceService {
     filters: ApplicationFilters,
     listLimit: number = REMINDER_AUDIENCE_PREVIEW_LIMIT,
   ): Promise<ReminderAudiencePreviewResult> {
-    const people = await this.loadPeople(programId, filters);
-    return { count: people.length, members: people.slice(0, listLimit).map(toAudienceMember), listLimit };
+    const heads = await this.loadPeopleHeads(programId, filters);
+    // Full rows (personal_data) only for the listed few; same (createdAt, id) order as the dedupe.
+    const listed = await this.readPrisma.participantApplication.findMany({
+      where: { id: { in: heads.slice(0, listLimit).map((head) => head.id) } },
+      select: AUDIENCE_ROW_SELECT,
+      orderBy: AUDIENCE_ORDER,
+    });
+    return { count: heads.length, members: listed.map(toAudienceMember), listLimit };
   }
 
   /** Unbounded on purpose: a send must not silently skip anyone past a preview cap. */
@@ -87,6 +89,15 @@ export class ParticipantEmailAudienceService {
       email: row.participant.user.email,
       fullName: displayName(row) || 'Participant',
     }));
+  }
+
+  private async loadPeopleHeads(programId: string, filters: ApplicationFilters) {
+    const rows = await this.readPrisma.participantApplication.findMany({
+      where: this.buildWhere(programId, filters),
+      select: COUNT_ROW_SELECT,
+      orderBy: AUDIENCE_ORDER,
+    });
+    return uniqueByEmail(rows);
   }
 
   private async loadPeople(programId: string, filters: ApplicationFilters): Promise<AudienceRow[]> {

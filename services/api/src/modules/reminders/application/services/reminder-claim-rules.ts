@@ -1,5 +1,10 @@
 // src/modules/reminders/application/services/reminder-claim-rules.ts
-import { GROWTH_HOLD_MIN_INCREASE, MAX_EMAIL_RECIPIENTS } from '../../reminder.constants';
+import {
+  FAILURE_BREAKER_MIN_RESOLVED,
+  FAILURE_BREAKER_RATIO,
+  GROWTH_HOLD_MIN_INCREASE,
+  MAX_EMAIL_RECIPIENTS,
+} from '../../reminder.constants';
 
 /**
  * Why a claimed email must not go out, or null when it may. `count` is people
@@ -18,4 +23,10 @@ export function evaluateClaimRules(count: number, confirmedCount: number | null)
     return `Audience grew from ${confirmedCount} to ${count}, please re-confirm`;
   }
   return null;
+}
+
+/** True when enough sends have resolved and most of them failed: the provider is down, stop dripping. */
+export function isDeliveryFailing(sent: number, failed: number): boolean {
+  const resolved = sent + failed;
+  return resolved >= FAILURE_BREAKER_MIN_RESOLVED && failed / resolved > FAILURE_BREAKER_RATIO;
 }

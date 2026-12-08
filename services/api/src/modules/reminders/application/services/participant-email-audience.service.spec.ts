@@ -41,21 +41,42 @@ describe('ParticipantEmailAudienceService', () => {
       status: 'submitted',
       fundingDecision: null,
     };
-    for (const call of findMany.mock.calls) expect(call[0].where).toEqual(expected);
-    expect(findMany).toHaveBeenCalledTimes(2);
+    // preview: the scoped dedupe query, then a by-id load of the listed rows; count: one scoped query.
+    const scoped = findMany.mock.calls.map((c) => c[0].where).filter((w) => !w.id);
+    expect(scoped).toHaveLength(2);
+    for (const where of scoped) expect(where).toEqual(expected);
   });
 
   it('preview lists the first listLimit people and counts every person', async () => {
-    findMany.mockResolvedValue(
-      ['a', 'b', 'c'].map((n, i) =>
-        row({ id: `app-${n}`, participant: { id: `p-${n}`, fullName: n, user: { id: `u-${i}`, email: `${n}@x.com` } } }),
-      ),
+    const all = ['a', 'b', 'c'].map((n, i) =>
+      row({ id: `app-${n}`, participant: { id: `p-${n}`, fullName: n, user: { id: `u-${i}`, email: `${n}@x.com` } } }),
+    );
+    findMany.mockImplementation(async (args) =>
+      args.where.id ? all.filter((r) => args.where.id.in.includes(r.id)) : all,
     );
     const result = await service.preview('prog-1', {}, 2);
     expect(result.count).toBe(3);
     expect(result.listLimit).toBe(2);
     expect(result.members.map((m) => m.email)).toEqual(['a@x.com', 'b@x.com']);
     expect(result.members[0]).toMatchObject({ applicationId: 'app-a', participantId: 'p-a', participantName: 'a' });
+  });
+
+  it('preview loads personal_data only for the listed applications, not the whole audience', async () => {
+    const all = Array.from({ length: 500 }, (_, i) =>
+      row({ id: `app-${i}`, participant: { id: `p-${i}`, fullName: `N${i}`, user: { id: `u-${i}`, email: `${i}@x.com` } } }),
+    );
+    findMany.mockImplementation(async (args) =>
+      args.where.id ? all.filter((r) => args.where.id.in.includes(r.id)) : all,
+    );
+
+    const result = await service.preview('prog-1', {}, 10);
+
+    const [dedupe, listed] = findMany.mock.calls.map((c) => c[0]);
+    expect(dedupe.select.personalData).toBeUndefined();
+    expect(listed.select.personalData).toBe(true);
+    expect(listed.where.id.in).toHaveLength(10);
+    expect(result.count).toBe(500);
+    expect(result.members).toHaveLength(10);
   });
 
   it('count, preview.count and findRecipients.length are the same number of people', async () => {

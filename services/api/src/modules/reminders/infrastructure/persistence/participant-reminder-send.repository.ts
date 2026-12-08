@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
 import { PrismaReadService } from '@shared/infrastructure/prisma/prisma-read.service';
 import { readPersonalDataField } from '@modules/portal/application/services/loa-render-data.service';
+import { ACTIVE_PARTICIPANT_WHERE } from '@shared/utils/active-participant.filter';
 import { ParticipantReminderRecipient } from '../../../../common/types/events';
 import {
   REMINDER_SEND_STATUS,
@@ -31,9 +32,10 @@ export class ParticipantReminderSendRepository {
   ) {}
 
   /**
-   * Claim-time write, ONE transaction: drop leftover `queued` and `cancelled` rows from any
-   * older failed claim (a cancel on the program-missing path leaves the latter, and a rescheduled
-   * email must re-include those people), insert every recipient as `queued`, and set the email's
+   * Claim-time write, ONE transaction: drop leftover `queued`, `cancelled` and `failed` rows from
+   * any older claim (a cancel on the program-missing path leaves the cancelled ones; `failed` rows
+   * were never delivered, so a rescheduled email retries exactly those people while `sent` and
+   * `pending` rows stay and skipDuplicates keeps them out), insert every recipient as `queued`, and set the email's
    * audienceCount. audienceCount is what tells the drip that queuing finished;
    * the write is guarded on `sending`, so an email cancelled meanwhile matches
    * nothing, we throw, and everything rolls back. A crash or a failing chunk
@@ -50,7 +52,12 @@ export class ParticipantReminderSendRepository {
     await this.prisma.$transaction(
       async (tx) => {
         await tx.participantReminderSend.deleteMany({
-          where: { reminderId, status: { in: [REMINDER_SEND_STATUS.QUEUED, REMINDER_SEND_STATUS.CANCELLED] } },
+          where: {
+            reminderId,
+            status: {
+              in: [REMINDER_SEND_STATUS.QUEUED, REMINDER_SEND_STATUS.CANCELLED, REMINDER_SEND_STATUS.FAILED],
+            },
+          },
         });
         for (let i = 0; i < recipients.length; i += INSERT_CHUNK_SIZE) {
           await tx.participantReminderSend.createMany({
@@ -80,12 +87,15 @@ export class ParticipantReminderSendRepository {
    * after the claim, so a retried take (commit failed after the publish) is the
    * identical set of rows. Only for an email still
    * `sending`: a cancelled email's rows are never handed out.
+   *
+   * `participantIds` is the FULL taken batch (the batch identity); `recipients` is only those still
+   * active. Rows of people deactivated since queuing are cancelled here, in the caller's transaction.
    */
   async takeQueued(
     reminderId: string,
     limit: number,
     db: Prisma.TransactionClient = this.prisma,
-  ): Promise<ParticipantReminderRecipient[]> {
+  ): Promise<{ participantIds: string[]; recipients: ParticipantReminderRecipient[] }> {
     const rows = await db.participantReminderSend.findMany({
       where: {
         reminderId,
@@ -96,14 +106,16 @@ export class ParticipantReminderSendRepository {
       orderBy: { id: 'asc' },
       take: limit,
     });
-    if (rows.length === 0) return [];
+    if (rows.length === 0) return { participantIds: [], recipients: [] };
 
     // Send rows hold no name; resolve it the way the audience does (personal_data first).
+    // Filtering on ACTIVE_PARTICIPANT_WHERE also tells us who was deactivated since queuing.
     const applications = await this.readPrisma.participantApplication.findMany({
       where: {
         programId: rows[0].programId,
         deletedAt: null,
         participantId: { in: rows.map((row) => row.participantId) },
+        participant: ACTIVE_PARTICIPANT_WHERE,
       },
       select: { participantId: true, personalData: true, participant: { select: { fullName: true } } },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -114,12 +126,25 @@ export class ParticipantReminderSendRepository {
       names.set(app.participantId, readPersonalDataField(app.personalData, 'full_name', app.participant.fullName));
     }
 
-    return rows.map((row) => ({
-      participantId: row.participantId,
-      userId: row.userId,
-      email: row.email,
-      fullName: names.get(row.participantId) || 'Participant',
-    }));
+    const inactiveIds = rows.filter((row) => !names.has(row.participantId)).map((row) => row.participantId);
+    if (inactiveIds.length > 0) {
+      await db.participantReminderSend.updateMany({
+        where: { reminderId, participantId: { in: inactiveIds }, status: REMINDER_SEND_STATUS.QUEUED },
+        data: { status: REMINDER_SEND_STATUS.CANCELLED },
+      });
+    }
+
+    return {
+      participantIds: rows.map((row) => row.participantId),
+      recipients: rows
+        .filter((row) => names.has(row.participantId))
+        .map((row) => ({
+          participantId: row.participantId,
+          userId: row.userId,
+          email: row.email,
+          fullName: names.get(row.participantId) || 'Participant',
+        })),
+    };
   }
 
   /** queued → pending once the batch is on the broker; guarded so a cancelled row stays cancelled. */
@@ -147,6 +172,20 @@ export class ParticipantReminderSendRepository {
     return db.participantReminderSend.count({
       where: { reminderId, status: { not: REMINDER_SEND_STATUS.CANCELLED } },
     });
+  }
+
+  /** Resolved outcomes so far, for the failure breaker. */
+  async countResolved(
+    reminderId: string,
+    db: Prisma.TransactionClient = this.prisma,
+  ): Promise<{ sent: number; failed: number }> {
+    const rows = await db.participantReminderSend.groupBy({
+      by: ['status'],
+      where: { reminderId, status: { in: [REMINDER_SEND_STATUS.SENT, REMINDER_SEND_STATUS.FAILED] } },
+      _count: { _all: true },
+    });
+    const countOf = (status: string) => rows.find((row) => row.status === status)?._count._all ?? 0;
+    return { sent: countOf(REMINDER_SEND_STATUS.SENT), failed: countOf(REMINDER_SEND_STATUS.FAILED) };
   }
 
   /**
