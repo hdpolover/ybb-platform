@@ -1427,6 +1427,38 @@ describe('EventsController.handleParticipantReminderDispatch', () => {
     );
   });
 
+  it('forwards the html-format fields from the new payload', async () => {
+    await controller.handleParticipantReminderDispatch(
+      {
+        ...payload,
+        bodyFormat: 'html',
+        replyTo: 'ops@cys.example.com',
+        allowFallback: false,
+        footerReason: 'You applied to CYS 2026.',
+      },
+      makeContext(),
+    );
+
+    expect(sendParticipantReminderEmail).toHaveBeenCalledWith(
+      'ada@example.com',
+      expect.objectContaining({
+        bodyFormat: 'html',
+        replyTo: 'ops@cys.example.com',
+        allowFallback: false,
+        footerReason: 'You applied to CYS 2026.',
+      }),
+    );
+  });
+
+  it('treats an old payload as text with fallback allowed', async () => {
+    await controller.handleParticipantReminderDispatch(payload, makeContext());
+
+    const data = sendParticipantReminderEmail.mock.calls[0][1];
+    expect(data.bodyFormat).toBe('text');
+    expect(data.allowFallback).toBeUndefined();
+    expect(data.replyTo).toBeUndefined();
+  });
+
   it("one recipient's failure does not abort the rest", async () => {
     sendParticipantReminderEmail
       .mockRejectedValueOnce(new Error('mailbox full'))

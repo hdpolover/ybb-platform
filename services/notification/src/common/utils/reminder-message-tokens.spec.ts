@@ -1,7 +1,11 @@
 // src/common/utils/reminder-message-tokens.spec.ts
 import { renderReminderTokens } from './reminder-message-tokens';
 
-const values = { participantName: 'Ada Lovelace', programName: 'CYS 2026' };
+const values = {
+  participantName: 'Ada Lovelace',
+  programName: 'CYS 2026',
+  paymentsUrl: 'https://p.example.com/pay?a=1&b=2',
+};
 
 describe('renderReminderTokens (notification mirror)', () => {
   it('substitutes both tokens, every occurrence', () => {
@@ -29,7 +33,20 @@ describe('renderReminderTokens (notification mirror)', () => {
       renderReminderTokens('{{participant_name}}', {
         participantName: '{{program_name}}',
         programName: 'CYS 2026',
+        paymentsUrl: '',
       }),
     ).toBe('{{program_name}}');
+  });
+
+  it('HTML-escapes every value and substitutes {{payments_url}}', () => {
+    expect(
+      renderReminderTokens('<a href="{{payments_url}}">{{participant_name}} / {{program_name}}</a>', {
+        participantName: `<b>"O'Neil" & co</b>`,
+        programName: '<i>x</i>',
+        paymentsUrl: values.paymentsUrl,
+      }),
+    ).toBe(
+      '<a href="https://p.example.com/pay?a=1&amp;b=2">&lt;b&gt;&quot;O&#39;Neil&quot; &amp; co&lt;/b&gt; / &lt;i&gt;x&lt;/i&gt;</a>',
+    );
   });
 });

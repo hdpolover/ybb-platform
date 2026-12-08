@@ -6,6 +6,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Resend } from 'resend';
 import { maskEmail } from '../../common/logging/safe-log';
+import {
+  inlineEmailStyles,
+  sanitizeEmailHtml,
+} from '../../common/utils/email-html.sanitizer';
 import { renderReminderTokens } from '../../common/utils/reminder-message-tokens';
 import { EmailTemplate } from '../../common/types/notification';
 
@@ -436,16 +440,19 @@ export class EmailService {
     subject: string,
     html: string,
     attachments?: any[],
+    options?: { replyTo?: string; allowFallback?: boolean },
   ) {
+    const replyTo = options?.replyTo;
     this.logger.log(
       `[sendRawEmail] Attempting email delivery to=${maskEmail(to)}, subject="${subject}"`,
     );
 
     if (this.transporter) {
       try {
-        return await this.sendViaSmtp(to, subject, html, attachments);
+        return await this.sendViaSmtp(to, subject, html, attachments, replyTo);
       } catch (error) {
-        if (!this.resend) throw error;
+        // Participant emails must not risk a duplicate: SES-only, the caller retries.
+        if (!this.resend || options?.allowFallback === false) throw error;
         // ponytail: an SMTP timeout after SES accepted the mail resends via Resend; a duplicate beats a drop.
         this.logger.warn(
           `[sendRawEmail] SMTP failed, falling back to Resend: ${error.message}`,
@@ -454,7 +461,7 @@ export class EmailService {
     }
 
     if (this.resend) {
-      return this.sendViaResend(to, subject, html, attachments);
+      return this.sendViaResend(to, subject, html, attachments, replyTo);
     }
 
     // Dev without SMTP_HOST: the Ethereal transporter is created async.
@@ -465,7 +472,7 @@ export class EmailService {
       );
       return;
     }
-    return this.sendViaSmtp(to, subject, html, attachments);
+    return this.sendViaSmtp(to, subject, html, attachments, replyTo);
   }
 
   // Resend rate-limits per second and the consumer now runs in parallel, so
@@ -475,9 +482,10 @@ export class EmailService {
     subject: string,
     html: string,
     attachments?: any[],
+    replyTo?: string,
   ) {
     const send = this.resendQueue.then(() =>
-      this.sendOneViaResend(to, subject, html, attachments),
+      this.sendOneViaResend(to, subject, html, attachments, replyTo),
     );
     this.resendQueue = send.catch(() => undefined);
     return send;
@@ -488,6 +496,7 @@ export class EmailService {
     subject: string,
     html: string,
     attachments?: any[],
+    replyTo?: string,
   ) {
     try {
       const fromAddress =
@@ -501,6 +510,7 @@ export class EmailService {
         subject: subject,
         html: html,
         attachments: attachments,
+        replyTo,
       });
 
       if (response.error) {
@@ -528,6 +538,7 @@ export class EmailService {
     subject: string,
     html: string,
     attachments?: any[],
+    replyTo?: string,
   ) {
     try {
       const info = await this.transporter.sendMail({
@@ -538,6 +549,7 @@ export class EmailService {
         subject,
         html,
         attachments,
+        replyTo,
       });
 
       this.logger.log(`Email sent via SMTP: ${info.messageId}`);
@@ -1706,21 +1718,27 @@ export class EmailService {
    * Admin-drafted participant reminder.
    *
    * Unlike every other sender here there is NO managed-template lookup and no
-   * .hbs file: the admin's subject and body ARE the template. They arrive as
-   * plain text with {{participant_name}} / {{program_name}} tokens, which are
+   * .hbs file: the admin's subject and body ARE the template, with
+   * {{participant_name}} / {{program_name}} / {{payments_url}} tokens
    * substituted literally (never through Handlebars — see
-   * reminder-message-tokens.ts for why), HTML-escaped, and wrapped in the same
-   * brand layout every other email uses. Escaping is what keeps a stray "<" in
-   * someone's prose from silently eating the rest of the message.
+   * reminder-message-tokens.ts), then wrapped in the shared brand layout.
+   *
+   * `bodyFormat: 'html'` (new API): body is allowlist-sanitised markup, tokens
+   * are substituted escaped, no payments button (the author places a link).
+   * Anything else is the legacy plain-text path, kept until the API deploys.
    */
   async sendParticipantReminderEmail(
     to: string,
     data: {
       subject: string;
       body: string;
+      bodyFormat?: 'html' | 'text';
       participantName: string;
       programName: string;
       paymentsUrl?: string;
+      replyTo?: string;
+      allowFallback?: boolean;
+      footerReason?: string;
       // `unknown` rather than the `any` the older senders use: this method is
       // new, and the brand blob is only ever forwarded, never read here.
       brand?: unknown;
@@ -1728,30 +1746,50 @@ export class EmailService {
       programId?: string;
     },
   ) {
-    const values = {
-      participantName: data.participantName || 'Participant',
-      programName: data.programName || '',
-    };
-
-    const subject = renderReminderTokens(data.subject, values);
+    const participantName = data.participantName || 'Participant';
+    const programName = data.programName || '';
     const paymentsUrl =
       data.paymentsUrl?.trim() || this.resolvePaymentsUrl(data.brand);
+    const values = { participantName, programName, paymentsUrl };
+
+    // The subject is plain text, so it must not get the HTML-escaped values.
+    const subject = data.subject.replace(
+      /\{\{(participant_name|program_name)\}\}/g,
+      (_m, token: string) =>
+        token === 'participant_name' ? participantName : programName,
+    );
 
     const templateData = this.enrichTemplateData({
-      name: values.participantName,
-      program: values.programName,
+      name: participantName,
+      program: programName,
       paymentsUrl,
       brand: data.brand,
       brandId: data.brandId,
       programId: data.programId,
+      footerReason: data.footerReason,
     }) as Record<string, unknown>;
 
-    const body =
-      this.renderPlainTextAsHtml(renderReminderTokens(data.body, values)) +
-      `<div style="text-align: center;"><a href="${escapeHtml(paymentsUrl)}" class="cta-button">Go to Payments</a></div>`;
+    let body: string;
+    if (data.bodyFormat === 'html') {
+      const accent =
+        this.normalizeHexColor((data.brand as any)?.primaryColor) ?? '#1C57B3';
+      body = inlineEmailStyles(
+        renderReminderTokens(sanitizeEmailHtml(data.body), values),
+        accent,
+      );
+    } else {
+      // Escape first, substitute second: the token values are escaped by
+      // renderReminderTokens, so substituting before escaping would double-escape.
+      body =
+        renderReminderTokens(this.renderPlainTextAsHtml(data.body), values) +
+        `<div style="text-align: center;"><a href="${escapeHtml(paymentsUrl)}" class="cta-button">Go to Payments</a></div>`;
+    }
 
     const html = this.renderBodyWithLayout(body, templateData);
-    return (await this.sendRawEmail(to, subject, html)) as unknown;
+    return (await this.sendRawEmail(to, subject, html, undefined, {
+      replyTo: data.replyTo,
+      allowFallback: data.allowFallback,
+    })) as unknown;
   }
 
   /**

@@ -265,7 +265,7 @@
             {{/if}}
 
             <p style="margin: 0 0 12px;">
-                You received this email because you registered for <strong>{{#if brand.name}}{{brand.name}}{{else}}YBB Platform{{/if}}</strong>.
+                {{#if footerReason}}{{footerReason}}{{else}}You received this email because you registered for <strong>{{#if brand.name}}{{brand.name}}{{else}}YBB Platform{{/if}}</strong>.{{/if}}
             </p>
             
             {{#if brand.contactAddress}}

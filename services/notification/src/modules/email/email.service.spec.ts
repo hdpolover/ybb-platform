@@ -460,3 +460,98 @@ describe('EmailService transport routing (SES SMTP primary, Resend fallback)', (
     expect(second.status).toBe('fulfilled');
   });
 });
+
+describe('EmailService.sendParticipantReminderEmail', () => {
+  const build = () => {
+    const service = new EmailService({
+      get: (key: string) => (key === 'SMTP_HOST' ? 'localhost' : undefined),
+    } as unknown as ConfigService);
+    const sendMail = jest.fn().mockResolvedValue({ messageId: 'ses-1' });
+    const resendSend = jest.fn().mockResolvedValue({ data: { id: 'rs-1' }, error: null });
+    (service as any).transporter = { sendMail };
+    (service as any).resend = { emails: { send: resendSend } };
+    return { service, sendMail, resendSend };
+  };
+  const base = {
+    subject: 'Hello {{participant_name}}',
+    participantName: 'Ada <b>&</b>',
+    programName: 'CYS 2026',
+    paymentsUrl: 'https://cys.example.com/pay?a=1&b=2',
+    brand: { name: 'CYS', websiteUrl: 'https://cys.example.com' },
+  };
+
+  it('renders sanitised html with escaped tokens, the real payments href and no Go to Payments button', async () => {
+    const { service, sendMail } = build();
+    await service.sendParticipantReminderEmail('a@x.com', {
+      ...base,
+      bodyFormat: 'html',
+      body: '<p>Hi {{participant_name}}</p><script>alert(1)</script><a href="{{payments_url}}">Pay</a>',
+    });
+
+    const { html } = sendMail.mock.calls[0][0];
+    expect(html).toContain('Hi Ada &lt;b&gt;&amp;&lt;/b&gt;');
+    expect(html).toContain('href="https://cys.example.com/pay?a=1&amp;b=2"');
+    expect(html).toContain('<p style="margin:0 0 12px">Hi');
+    expect(html).toContain('style="color:#1C57B3"');
+    expect(html).not.toContain('<script>alert');
+    expect(html).not.toContain('Go to Payments');
+    expect(sendMail.mock.calls[0][0].subject).toBe('Hello Ada <b>&</b>');
+  });
+
+  it('puts footerReason in the footer and keeps the default text otherwise', async () => {
+    const { service, sendMail } = build();
+    await service.sendParticipantReminderEmail('a@x.com', {
+      ...base,
+      bodyFormat: 'html',
+      body: '<p>x</p>',
+      footerReason: 'You are receiving this because you applied to CYS 2026.',
+    });
+    await service.sendParticipantReminderEmail('a@x.com', { ...base, body: 'x' });
+
+    expect(sendMail.mock.calls[0][0].html).toContain(
+      'You are receiving this because you applied to CYS 2026.',
+    );
+    expect(sendMail.mock.calls[0][0].html).not.toContain('You received this email because you registered');
+    expect(sendMail.mock.calls[1][0].html).toContain('You received this email because you registered');
+  });
+
+  it('keeps the old plain-text path: escaped text, Go to Payments button, fallback allowed', async () => {
+    const { service, sendMail, resendSend } = build();
+    sendMail.mockRejectedValue(new Error('ses down'));
+    await service.sendParticipantReminderEmail('a@x.com', {
+      ...base,
+      body: 'Hi {{participant_name}}\n\n<script>x</script>',
+    });
+
+    const { html } = resendSend.mock.calls[0][0];
+    expect(html).toContain('Hi Ada &lt;b&gt;&amp;&lt;/b&gt;');
+    expect(html).toContain('&lt;script&gt;x&lt;/script&gt;');
+    expect(html).toContain('Go to Payments');
+    expect(resendSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('with allowFallback false, an SMTP failure rethrows and never calls Resend', async () => {
+    const { service, sendMail, resendSend } = build();
+    sendMail.mockRejectedValue(new Error('ses down'));
+
+    await expect(
+      service.sendParticipantReminderEmail('a@x.com', {
+        ...base,
+        bodyFormat: 'html',
+        body: '<p>x</p>',
+        allowFallback: false,
+      }),
+    ).rejects.toThrow('ses down');
+    expect(resendSend).not.toHaveBeenCalled();
+  });
+
+  it('passes replyTo to both SMTP and Resend', async () => {
+    const { service, sendMail, resendSend } = build();
+    await service.sendRawEmail('a@x.com', 'S', '<p>h</p>', undefined, { replyTo: 'ops@x.com' });
+    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ replyTo: 'ops@x.com' }));
+
+    sendMail.mockRejectedValue(new Error('ses down'));
+    await service.sendRawEmail('a@x.com', 'S', '<p>h</p>', undefined, { replyTo: 'ops@x.com' });
+    expect(resendSend).toHaveBeenCalledWith(expect.objectContaining({ replyTo: 'ops@x.com' }));
+  });
+});
