@@ -1388,6 +1388,12 @@ export class EventsController {
         const subject = getString(payload, 'subject');
         const body = getString(payload, 'body');
         const paymentsUrl = getString(payload, 'paymentsUrl');
+        // Old API payloads carry none of these: plain text, fallback allowed.
+        const bodyFormat = payload.bodyFormat === 'html' ? 'html' : 'text';
+        const replyTo = getString(payload, 'replyTo');
+        const allowFallback =
+          payload.allowFallback === false ? false : undefined;
+        const footerReason = getString(payload, 'footerReason');
         const recipients = getParticipantReminderRecipients(
           payload,
           'recipients',
@@ -1410,6 +1416,8 @@ export class EventsController {
           ? {
               name: getString(rawBrand, 'name'),
               websiteUrl: getString(rawBrand, 'websiteUrl') ?? null,
+              primaryColor: getString(rawBrand, 'primaryColor') ?? null,
+              logoUrl: getString(rawBrand, 'logoUrl') ?? null,
             }
           : undefined;
         const brandId = getString(payload, 'brandId');
@@ -1431,9 +1439,13 @@ export class EventsController {
               this.emailService.sendParticipantReminderEmail(recipient.email, {
                 subject,
                 body,
+                bodyFormat,
                 participantName: recipient.fullName || 'Participant',
                 programName,
                 paymentsUrl,
+                replyTo,
+                allowFallback,
+                footerReason,
                 brand,
                 brandId,
                 programId,
