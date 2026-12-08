@@ -25,6 +25,7 @@ import { ApplicationsModule } from '@modules/applications/applications.module';
 import { AuthModule } from '@modules/auth/auth.module';
 import { BrandsModule } from '@modules/brands/brands.module';
 import { BrandEmailModule } from '@modules/brand-email/brand-email.module';
+import { PartnerContactsModule } from '@modules/partner-contacts/partner-contacts.module';
 import { FilesModule } from '@modules/files/files.module';
 import { HealthModule } from '@modules/health/health.module';
 import { LandingModule } from '@modules/landing/landing.module';
@@ -139,6 +140,7 @@ import { CheckoutModule } from '@modules/checkout/checkout.module';
     AuthModule,
     BrandsModule,
     BrandEmailModule,
+    PartnerContactsModule,
     EmailTemplatesModule,
     FilesModule,
     HealthModule,

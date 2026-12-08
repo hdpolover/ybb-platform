@@ -12,5 +12,6 @@ import { ListmonkClient } from './listmonk.client';
     imports: [ConfigModule, AuthModule],
     controllers: [BrandEmailController],
     providers: [BrandEmailService, ListmonkClient],
+    exports: [ListmonkClient],
 })
 export class BrandEmailModule {}
