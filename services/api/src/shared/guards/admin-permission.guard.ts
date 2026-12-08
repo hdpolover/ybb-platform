@@ -96,6 +96,8 @@ export async function assertBrandPermission(
   assertHoldsAny(admin, (grant) => programsInBrand.has(grant.programId), anyOf);
 }
 
+const GLOBAL_FORBIDDEN_MESSAGE = "You don't have permission to manage partner contacts.";
+
 /** Global permission for the partner/campus contacts list (admin dashboard "Contacts"). */
 export const CONTACTS_MANAGE_PERMISSIONS = ['contacts:manage'] as const;
 
@@ -110,13 +112,15 @@ export async function assertAdminPermission(
   anyOf: readonly string[],
 ): Promise<void> {
   if (!user?.adminId) {
-    throw new ForbiddenException(FORBIDDEN_MESSAGE);
+    throw new ForbiddenException(GLOBAL_FORBIDDEN_MESSAGE);
   }
 
   const admin = await loadNonPlatformAdmin(prisma, user.adminId);
   if (!admin) return;
 
-  assertHoldsAny(admin, () => false, anyOf);
+  if (!holdsAny(admin, () => false, anyOf)) {
+    throw new ForbiddenException(GLOBAL_FORBIDDEN_MESSAGE);
+  }
 }
 
 type PermissionAdmin = NonNullable<Awaited<ReturnType<typeof findPermissionAdmin>>>;
