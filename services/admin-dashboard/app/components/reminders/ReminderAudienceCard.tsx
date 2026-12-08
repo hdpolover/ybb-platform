@@ -53,7 +53,8 @@ export function ReminderAudienceCard({ audience, loading, error }: ReminderAudie
       </div>
       <p className="text-xs text-zinc-500">
         The list is recomputed when the email goes out, so people who stop matching drop out and
-        new matches are added.
+        new matches are added. If the list has more than doubled by then, the email is held as
+        failed so you can confirm it again.
       </p>
 
       {audience.count === 0 ? (

@@ -1,6 +1,6 @@
 // app/components/reminders/email-composer.test.tsx
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ApiError } from "@/src/shared/api-client";
 import { EmailComposer } from "./EmailComposer";
 import { defaultScheduleInputValue } from "./wib-time";
@@ -145,5 +145,57 @@ describe("EmailComposer", () => {
     expect(screen.queryByText("0 recipients")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(api.audience).toHaveBeenCalledTimes(2), { timeout: 2000 });
+  });
+
+  it("does not lose a pending search when Next is clicked before the debounce fires", async () => {
+    vi.useFakeTimers();
+    try {
+      api.audience.mockResolvedValue(audienceOf(300));
+      renderComposer();
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(api.audience).toHaveBeenCalledTimes(1);
+
+      fireEvent.change(screen.getByPlaceholderText("Search by name or email..."), { target: { value: "ayu" } });
+      fireEvent.click(screen.getByRole("button", { name: "Next" }));
+      fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Hello" } });
+      fireEvent.change(screen.getByLabelText("Message"), { target: { value: "<p>Hi</p>" } });
+      fireEvent.click(screen.getByRole("button", { name: "Next" }));
+
+      await act(() => vi.advanceTimersByTimeAsync(400)); // search debounce fires on the hidden step
+      expect(screen.getByText("Counting recipients…")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /schedule email|send now/i })).toBeDisabled();
+
+      await act(() => vi.advanceTimersByTimeAsync(400));
+      expect(api.audience).toHaveBeenLastCalledWith("p1", expect.objectContaining({ search: "ayu" }));
+      expect(screen.getByRole("button", { name: /schedule email|send now/i })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says no one matches and keeps Send disabled at 0 recipients", async () => {
+    api.audience.mockResolvedValue(audienceOf(0));
+    renderComposer();
+    await screen.findByText("0 recipients", undefined, { timeout: 2000 });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Hello" } });
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "<p>Hi</p>" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText("No one matches these filters.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /schedule email|send now/i })).toBeDisabled();
+  });
+
+  it("clears the server preview when the text changes and disables Preview when empty", async () => {
+    api.audience.mockResolvedValue(audienceOf(5));
+    api.preview.mockResolvedValue({ preview: { subject: "Subject for Ayu", body: "<p>Body for Ayu</p>" } });
+    renderComposer(true, { startStep: 1 });
+    const previewBtn = screen.getByRole("button", { name: "Preview with real data" });
+    expect(previewBtn).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Hello" } });
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "<p>Hi</p>" } });
+    fireEvent.click(previewBtn);
+    expect(await screen.findByText("Subject for Ayu")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Hello again" } });
+    expect(screen.queryByText("Subject for Ayu")).not.toBeInTheDocument();
   });
 });

@@ -67,8 +67,7 @@ const remindersFilterParsers = {
 export default function ProgramEmailsPage() {
   const params = useParams<{ programId: string }>();
   const resolvedProgramId = useResolvedProgramId(params.programId);
-  // The menu admits announcements:write and payments:write too; the API only
-  // lets participants:write or program:write create, edit or cancel.
+  // Menu and API both gate on participants:write or program:write.
   const canWrite = useProgramWriteAccess(params.programId, programWritePermissions.reminders);
 
   const [reminders, setReminders] = useState<ParticipantReminder[]>([]);

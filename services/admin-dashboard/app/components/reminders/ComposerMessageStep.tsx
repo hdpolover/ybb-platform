@@ -39,6 +39,11 @@ export function ComposerMessageStep({
   const userId = adminProfile?.userId;
   const [preview, setPreview] = useState<ReminderAudiencePreview["preview"]>(null);
   const [previewing, setPreviewing] = useState(false);
+  // A preview of old text must not stay on screen after the text changes.
+  const edit = (set: (value: string) => void) => (value: string) => {
+    setPreview(null);
+    set(value);
+  };
 
   const uploadImage = useCallback(
     async (file: File) => {
@@ -75,7 +80,7 @@ export function ComposerMessageStep({
         <Input
           id="email-subject"
           value={subject}
-          onChange={(e) => onSubject(e.target.value)}
+          onChange={(e) => edit(onSubject)(e.target.value)}
           placeholder="An update on {{program_name}}"
           maxLength={255}
         />
@@ -86,18 +91,19 @@ export function ComposerMessageStep({
         <RichTextEditor
           content={body}
           placeholder="Hi {{participant_name}}, …"
-          onChange={onBody}
+          onChange={edit(onBody)}
           onUploadImage={uploadImage}
         />
         <p className="text-xs text-zinc-500">
-          Type <code className="font-mono">{"{{participant_name}}"}</code> or{" "}
-          <code className="font-mono">{"{{program_name}}"}</code> in the subject or message and each
-          recipient gets their own values.
+          Type <code className="font-mono">{"{{participant_name}}"}</code>,{" "}
+          <code className="font-mono">{"{{program_name}}"}</code> or{" "}
+          <code className="font-mono">{"{{payments_url}}"}</code> (link to the participant&apos;s
+          payments page) in the subject or message and each recipient gets their own values.
         </p>
       </div>
 
       <div className="space-y-2">
-        <Button size="sm" variant="outline" onClick={() => void handlePreview()} loading={previewing} disabled={previewing}>
+        <Button size="sm" variant="outline" onClick={() => void handlePreview()} loading={previewing} disabled={previewing || !subject.trim() || !body.trim()}>
           Preview with real data
         </Button>
         {preview && (

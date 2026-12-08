@@ -199,28 +199,27 @@ export function EmailComposer({
           ))}
         </ol>
 
-        {step === 0 && (
-          <div className="space-y-3">
-            {notice && (
-              <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-                {notice}
-              </p>
-            )}
-            <ParticipantFilters
-              programId={programId}
-              values={values}
-              onChange={handleFilters}
-              ffAnnounced={ffAnnounced}
-            />
-            <p className="text-sm text-zinc-600">
-              Sending to{" "}
-              <span className="font-medium text-zinc-900">
-                {Object.keys(filters).length === 0 ? "All applicants" : "applicants matching these filters"}
-              </span>
+        {/* Stays mounted so the search debounce still fires after Next; the Send gate then waits for the new count. */}
+        <div hidden={step !== 0} className="space-y-3">
+          {notice && (
+            <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              {notice}
             </p>
-            <ReminderAudienceCard audience={audience} loading={!current} error={current?.error ?? null} />
-          </div>
-        )}
+          )}
+          <ParticipantFilters
+            programId={programId}
+            values={values}
+            onChange={handleFilters}
+            ffAnnounced={ffAnnounced}
+          />
+          <p className="text-sm text-zinc-600">
+            Sending to{" "}
+            <span className="font-medium text-zinc-900">
+              {Object.keys(filters).length === 0 ? "All applicants" : "applicants matching these filters"}
+            </span>
+          </p>
+          <ReminderAudienceCard audience={audience} loading={!current} error={current?.error ?? null} />
+        </div>
         {step === 1 && (
           <ComposerMessageStep
             programId={programId}
