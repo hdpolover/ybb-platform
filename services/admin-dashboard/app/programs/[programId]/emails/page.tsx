@@ -15,16 +15,7 @@ import {
   type ParticipantReminder,
   type ParticipantReminderDetail,
 } from "@/src/shared/api-client";
-import { Badge } from "@/src/ui/badge";
 import { Button } from "@/src/ui/button";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/src/ui/table";
 import { EmptyState } from "@/src/admin/empty-state";
 import { PageHeader } from "@/src/admin/page-header";
 import { ConfirmDialog } from "@/src/admin/confirm-dialog";
@@ -39,15 +30,8 @@ import {
   toApplicationFilters,
 } from "@/app/components/participants/participant-filters";
 import { ReminderDeliveryDialog } from "@/app/components/reminders/ReminderDeliveryDialog";
-import { formatWib } from "@/app/components/reminders/wib-time";
-import {
-  CANCELLABLE,
-  DeliveryCell,
-  EDITABLE,
-  STATUS_LABEL,
-  STATUS_OPTIONS,
-  STATUS_VARIANT,
-} from "@/app/components/reminders/email-status";
+import { EmailsTable } from "@/app/components/reminders/EmailsTable";
+import { STATUS_LABEL, STATUS_OPTIONS } from "@/app/components/reminders/email-status";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -312,78 +296,14 @@ export default function ProgramEmailsPage() {
       )}
 
       {!loading && !error && reminders.length > 0 && (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Subject</TableHead>
-              <TableHead>Send Time (WIB)</TableHead>
-              <TableHead>Audience</TableHead>
-              <TableHead>Email Delivery</TableHead>
-              <TableHead>Status</TableHead>
-              {canWrite && <TableHead>Actions</TableHead>}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {reminders.map((reminder) => {
-              const editable = EDITABLE.includes(reminder.status);
-              return (
-                <TableRow key={reminder.id}>
-                  <TableCell className="max-w-[18rem] truncate font-medium">
-                    {reminder.subject}
-                  </TableCell>
-                  <TableCell className="text-sm text-zinc-500">
-                    {formatWib(reminder.scheduledAt)}
-                  </TableCell>
-                  <TableCell className="tabular-nums">
-                    {reminder.audienceCount ?? "—"}
-                  </TableCell>
-                  <TableCell>
-                    <DeliveryCell reminder={reminder} onView={handleViewDelivery} />
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={STATUS_VARIANT[reminder.status]}>
-                      {STATUS_LABEL[reminder.status]}
-                    </Badge>
-                    {reminder.status === "failed" && reminder.failureReason && (
-                      <p className="mt-1 max-w-[16rem] text-xs text-red-700">{reminder.failureReason}</p>
-                    )}
-                  </TableCell>
-                  {canWrite && (
-                    <TableCell>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setComposer({ reminder })}
-                          disabled={!editable}
-                        >
-                          Edit
-                        </Button>
-                        {reminder.status === "failed" && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setComposer({ reminder, startStep: 2 })}
-                          >
-                            Reschedule
-                          </Button>
-                        )}
-                        <Button
-                          size="sm"
-                          variant="destructive"
-                          onClick={() => setCancelTarget(reminder)}
-                          disabled={!CANCELLABLE.includes(reminder.status)}
-                        >
-                          Cancel
-                        </Button>
-                      </div>
-                    </TableCell>
-                  )}
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
+        <EmailsTable
+          reminders={reminders}
+          canWrite={canWrite}
+          onEdit={(reminder) => setComposer({ reminder })}
+          onReschedule={(reminder) => setComposer({ reminder, startStep: 2 })}
+          onCancel={setCancelTarget}
+          onViewDelivery={handleViewDelivery}
+        />
       )}
 
       {!loading && !error && totalPages > 1 && (

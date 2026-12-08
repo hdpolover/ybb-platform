@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ApiError } from "@/src/shared/api-client";
 import { EmailComposer } from "./EmailComposer";
+import { defaultScheduleInputValue } from "./wib-time";
 
 const api = vi.hoisted(() => ({
   audience: vi.fn(),
@@ -32,8 +33,10 @@ vi.mock("@/src/admin/components/rich-text-editor", () => ({
 const audienceOf = (count: number) => ({ count, listLimit: 50, members: [], preview: null });
 const onSaved = vi.fn();
 
-function renderComposer(ffAnnounced = true) {
-  render(<EmailComposer programId="p1" ffAnnounced={ffAnnounced} onClose={vi.fn()} onSaved={onSaved} />);
+function renderComposer(ffAnnounced = true, props: Partial<React.ComponentProps<typeof EmailComposer>> = {}) {
+  const onClose = vi.fn();
+  render(<EmailComposer programId="p1" ffAnnounced={ffAnnounced} onClose={onClose} onSaved={onSaved} {...props} />);
+  return onClose;
 }
 
 /** Wait for the debounced audience, then walk steps 1 and 2 to the Send step. */
@@ -114,5 +117,33 @@ describe("EmailComposer", () => {
     expect(screen.getByLabelText("FF result")).toBeDisabled();
     expect(screen.getByText("FF results aren't announced yet")).toBeInTheDocument();
     await waitFor(() => expect(api.audience).toHaveBeenCalled());
+  });
+
+  it("ignores Escape while a save is in flight", async () => {
+    api.audience.mockResolvedValue(audienceOf(300));
+    api.create.mockReturnValue(new Promise(() => {}));
+    const onClose = renderComposer();
+    await goToSendStep();
+    fireEvent.click(screen.getByRole("button", { name: /schedule email|send now/i }));
+    await waitFor(() => expect(api.create).toHaveBeenCalled());
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("offers the default send time when a failed email's old time is in the past", async () => {
+    api.audience.mockResolvedValue(audienceOf(5));
+    const reminder = { id: "r1", subject: "S", body: "<p>B</p>", filters: {}, scheduledAt: "2020-01-01T01:00:00Z", status: "failed" };
+    renderComposer(true, { reminder: reminder as never, startStep: 2 });
+    expect(await screen.findByLabelText("Send time (WIB)", undefined, { timeout: 2000 })).toHaveValue(defaultScheduleInputValue());
+  });
+
+  it("shows a counting state, then an error with Retry, instead of 0 recipients", async () => {
+    api.audience.mockRejectedValue(new Error("boom"));
+    renderComposer(true, { startStep: 2 });
+    expect(screen.getByText("Counting recipients…")).toBeInTheDocument();
+    expect(await screen.findByText(/Could not count the recipients: boom/, undefined, { timeout: 2000 })).toBeInTheDocument();
+    expect(screen.queryByText("0 recipients")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(api.audience).toHaveBeenCalledTimes(2), { timeout: 2000 });
   });
 });

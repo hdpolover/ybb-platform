@@ -73,9 +73,13 @@ export function EmailComposer({
   const [subject, setSubject] = useState(reminder?.subject ?? "");
   const [body, setBody] = useState(reminder?.body ?? "");
   const [mode, setMode] = useState<SendMode>("schedule");
-  const [scheduledAt, setScheduledAt] = useState(
-    toWibInputValue(reminder?.scheduledAt) || defaultScheduleInputValue(),
-  );
+  // A failed email's old send time is in the past; offer the default instead.
+  const [scheduledAt, setScheduledAt] = useState(() => {
+    const prefilled = toWibInputValue(reminder?.scheduledAt);
+    return prefilled && new Date(fromWibInputValue(prefilled)).getTime() > Date.now()
+      ? prefilled
+      : defaultScheduleInputValue();
+  });
   const [acknowledged, setAcknowledged] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
@@ -173,7 +177,7 @@ export function EmailComposer({
   const canNext = step === 0 ? Boolean(audience) : hasContent(body) && subject.trim().length > 0;
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
       <DialogContent className="max-h-[92vh] max-w-4xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{reminder ? "Edit email" : "New email"}</DialogTitle>
@@ -230,6 +234,9 @@ export function EmailComposer({
         {step === 2 && (
           <ComposerSendStep
             count={count}
+            loading={!current}
+            error={current?.error ?? null}
+            onRetry={() => setRefresh((n) => n + 1)}
             mode={mode}
             onMode={setMode}
             scheduledAt={scheduledAt}

@@ -1,6 +1,7 @@
 // app/components/reminders/ComposerSendStep.tsx
 "use client";
 
+import { Button } from "@/src/ui/button";
 import { Input } from "@/src/ui/input";
 import { Label } from "@/src/ui/label";
 import { formatCount, recipientLabel } from "./ReminderAudienceCard";
@@ -14,6 +15,10 @@ export type SendMode = "now" | "schedule";
 
 interface ComposerSendStepProps {
   count: number;
+  /** The audience for the current filters is still being counted. */
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
   mode: SendMode;
   onMode: (mode: SendMode) => void;
   scheduledAt: string;
@@ -26,6 +31,9 @@ interface ComposerSendStepProps {
 /** Step 3: send now or schedule (WIB), with the large-audience guard. */
 export function ComposerSendStep({
   count,
+  loading,
+  error,
+  onRetry,
   mode,
   onMode,
   scheduledAt,
@@ -34,6 +42,18 @@ export function ComposerSendStep({
   onAcknowledged,
   scheduleError,
 }: ComposerSendStepProps) {
+  if (error) {
+    return (
+      <div role="alert" className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+        <span>Could not count the recipients: {error}</span>
+        <Button size="sm" variant="outline" onClick={onRetry}>
+          Retry
+        </Button>
+      </div>
+    );
+  }
+  if (loading) return <p className="text-sm text-zinc-500">Counting recipients…</p>;
+
   return (
     <div className="space-y-4">
       <p className="text-sm text-zinc-700">
