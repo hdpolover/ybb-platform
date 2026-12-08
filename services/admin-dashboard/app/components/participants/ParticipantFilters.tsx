@@ -100,15 +100,16 @@ export function ParticipantFilters({
   showListControls = false,
 }: ParticipantFiltersProps) {
   const [categories, setCategories] = useState<ParticipationCategoryOption[]>([]);
-  const [categoriesLoaded, setCategoriesLoaded] = useState(false);
+  // The program the current list was fetched for; stale until it matches programId.
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const categoriesLoaded = loadedFor === programId;
   useEffect(() => {
     if (!programId) return;
     let ignore = false; // a stale response for a previous program must not overwrite a newer one
-    setCategoriesLoaded(false);
     listParticipationCategories(programId)
       .then((rows) => !ignore && setCategories(rows))
       .catch(() => !ignore && setCategories([]))
-      .finally(() => !ignore && setCategoriesLoaded(true));
+      .finally(() => !ignore && setLoadedFor(programId));
     return () => {
       ignore = true;
     };
@@ -162,7 +163,7 @@ export function ParticipantFilters({
       v.endDate && chip("endDate", `Applied to: ${formatDate(v.endDate)}`),
     ].filter((c): c is FilterPanelActiveFilter => Boolean(c));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [values, categories, onChange]);
+  }, [values, categories, categoriesLoaded, onChange]);
 
   const advancedFilterCount = activeFilters.filter((f) => f.key !== "status" && f.key !== "category").length;
   const hasActiveFilters =
