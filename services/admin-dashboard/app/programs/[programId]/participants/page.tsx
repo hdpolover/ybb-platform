@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { useParams } from "next/navigation";
-import { useQueryStates, parseAsString, parseAsInteger, parseAsStringEnum } from "nuqs";
+import { useQueryStates } from "nuqs";
 import { AlertTriangle, Eye } from "lucide-react";
 import {
   ArrowDownTrayIcon,
@@ -17,16 +17,14 @@ import {
 } from "@/src/shared/api-client";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { EmptyState } from "@/src/admin/empty-state";
-import { Input } from "@/src/ui/input";
-import { FilterSelect } from "@/src/ui/select";
-import { FilterField } from "@/src/ui/filter-grid";
-import { FilterPanel, type FilterPanelActiveFilter } from "@/src/ui/filter-panel";
 import { RowActions } from "@/src/ui/row-actions";
 import { formatDate } from "@/lib/utils";
 import { PAYMENT_BADGE, STATUS_BADGE, STATUS_LABEL } from "@/lib/application-badges";
 import { getFfResultsHiddenNotice } from "@/lib/ff-results-notice";
 import { saveParticipantNav } from "@/lib/participant-nav";
 import { FfResultBadge, FfResultBulkAction } from "@/app/components/participants/FfResult";
+import { ParticipantFilters, type ParticipantFilterPatch } from "@/app/components/participants/ParticipantFilters";
+import { participantsFilterParsers, toApplicationFilters } from "@/app/components/participants/participant-filters";
 import { useProgramWriteAccess } from "@/app/hooks/useProgramWriteAccess";
 import { programWritePermissions } from "@/lib/admin-access";
 
@@ -38,89 +36,6 @@ function formatCountry(raw: string | null | undefined): string {
   }
   return raw;
 }
-
-const STATUS_FILTERS = [
-  { value: "", label: "All" },
-  { value: "submitted", label: "Submitted" },
-  { value: "under_review", label: "Under Review" },
-  { value: "interview_scheduled", label: "Interview" },
-  { value: "accepted", label: "Accepted" },
-  { value: "rejected", label: "Rejected" },
-  { value: "waitlisted", label: "Waitlisted" },
-  { value: "draft", label: "Draft" },
-  { value: "withdrawn", label: "Withdrawn" },
-];
-
-const CATEGORY_FILTERS = [
-  { value: "", label: "All categories" },
-  { value: "fully_funded", label: "Fully Funded" },
-  { value: "self_funded", label: "Self Funded" },
-] as const;
-
-const PAYMENT_STATUS_FILTERS = [
-  { value: "", label: "All" },
-  { value: "unpaid", label: "Unpaid" },
-  { value: "paid", label: "Paid" },
-  { value: "processing", label: "Processing" },
-  { value: "failed", label: "Failed" },
-  { value: "refunded", label: "Refunded" },
-] as const;
-
-const SORT_BY_OPTIONS = [
-  { value: "updatedAt", label: "Last Updated" },
-  { value: "createdAt", label: "Created At" },
-  { value: "submittedAt", label: "Submitted At" },
-  { value: "participantName", label: "Participant Name" },
-  { value: "country", label: "Country" },
-  { value: "status", label: "Status" },
-  { value: "registrationPaymentStatus", label: "Reg. Payment" },
-  { value: "programPaymentStatus", label: "Prog. Payment" },
-] as const;
-
-const SORT_ORDER_OPTIONS = [
-  { value: "desc", label: "Descending" },
-  { value: "asc", label: "Ascending" },
-] as const;
-
-const DEFAULT_PAGE_SIZE = 20;
-const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
-
-const CATEGORY_VALUES = ["", "fully_funded", "self_funded"] as const;
-// Payment status filter type includes "cancelled" even though it isn't one of
-// the selectable PAYMENT_STATUS_FILTERS options, matching the original state type.
-const PAYMENT_STATUS_VALUES = ["", "unpaid", "paid", "processing", "failed", "cancelled", "refunded"] as const;
-const SORT_BY_VALUES = [
-  "updatedAt",
-  "createdAt",
-  "submittedAt",
-  "participantName",
-  "country",
-  "status",
-  "registrationPaymentStatus",
-  "programPaymentStatus",
-] as const;
-const SORT_ORDER_VALUES = ["desc", "asc"] as const;
-
-// URL-persisted filter state (nuqs) — mirrors the pattern in
-// app/programs/[programId]/payments/page.tsx.
-const participantsFilterParsers = {
-  search: parseAsString.withDefault("").withOptions({ clearOnDefault: true }),
-  status: parseAsString.withDefault("").withOptions({ clearOnDefault: true }),
-  category: parseAsStringEnum([...CATEGORY_VALUES]).withDefault("").withOptions({ clearOnDefault: true }),
-  country: parseAsString.withDefault("").withOptions({ clearOnDefault: true }),
-  registrationPaymentStatus: parseAsStringEnum([...PAYMENT_STATUS_VALUES])
-    .withDefault("")
-    .withOptions({ clearOnDefault: true }),
-  programPaymentStatus: parseAsStringEnum([...PAYMENT_STATUS_VALUES])
-    .withDefault("")
-    .withOptions({ clearOnDefault: true }),
-  sortBy: parseAsStringEnum([...SORT_BY_VALUES]).withDefault("updatedAt").withOptions({ clearOnDefault: true }),
-  sortOrder: parseAsStringEnum([...SORT_ORDER_VALUES]).withDefault("desc").withOptions({ clearOnDefault: true }),
-  startDate: parseAsString.withDefault("").withOptions({ clearOnDefault: true }),
-  endDate: parseAsString.withDefault("").withOptions({ clearOnDefault: true }),
-  page: parseAsInteger.withDefault(1).withOptions({ clearOnDefault: true }),
-  pageSize: parseAsInteger.withDefault(DEFAULT_PAGE_SIZE).withOptions({ clearOnDefault: true }),
-};
 
 export default function ParticipantsPage() {
   const params = useParams<{ programId: string }>();
@@ -148,59 +63,13 @@ export default function ParticipantsPage() {
 
   // All filters live in the URL via nuqs (batched updates -> single history write per change).
   const [filters, setFilters] = useQueryStates(participantsFilterParsers);
-  const {
-    page,
-    pageSize,
-    status: statusFilter,
-    search,
-    category: categoryFilter,
-    country: countryFilter,
-    registrationPaymentStatus: registrationPaymentStatusFilter,
-    programPaymentStatus: programPaymentStatusFilter,
-    sortBy,
-    sortOrder,
-    startDate,
-    endDate,
-  } = filters;
-
-  // Local input state for the search box so typing feels instant; synced to
-  // the nuqs-backed `search` filter on a short debounce so we don't write to
-  // the URL (and refetch) on every keystroke.
-  const [searchInput, setSearchInput] = useState(search);
-  const lastSyncedSearch = useRef(search);
-
-  useEffect(() => {
-    if (search !== lastSyncedSearch.current) {
-      lastSyncedSearch.current = search;
-      setSearchInput(search);
-    }
-  }, [search]);
-
-  useEffect(() => {
-    const handle = setTimeout(() => {
-      if (searchInput !== search) {
-        lastSyncedSearch.current = searchInput;
-        void setFilters({ search: searchInput || null, page: 1 });
-      }
-    }, 400);
-    return () => clearTimeout(handle);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchInput]);
+  const { page, pageSize, sortBy, sortOrder, startDate, endDate } = filters;
+  const updateFilters = useCallback(
+    (patch: ParticipantFilterPatch) => void setFilters({ ...patch, page: 1 }),
+    [setFilters],
+  );
 
   const hasInvalidDateRange = Boolean(startDate && endDate && startDate > endDate);
-  const hasActiveFilters = Boolean(
-    search ||
-      statusFilter ||
-      categoryFilter ||
-      countryFilter ||
-      registrationPaymentStatusFilter ||
-      programPaymentStatusFilter ||
-      startDate ||
-      endDate ||
-      pageSize !== DEFAULT_PAGE_SIZE ||
-      sortBy !== "updatedAt" ||
-      sortOrder !== "desc",
-  );
   const showingFrom = total === 0 ? 0 : (page - 1) * pageSize + 1;
   const showingTo = total === 0 ? 0 : showingFrom + items.length - 1;
 
@@ -218,19 +87,12 @@ export default function ParticipantsPage() {
     setLoading(true);
     setError(null);
     try {
-        const res = await listApplications({
-          programId: resolvedProgramId,
-          status: statusFilter || undefined,
-          category: categoryFilter || undefined,
-          search: search || undefined,
-          country: countryFilter || undefined,
-          registrationPaymentStatus: registrationPaymentStatusFilter || undefined,
-          programPaymentStatus: programPaymentStatusFilter || undefined,
-          sortBy,
-          sortOrder,
-          startDate: startDate || undefined,
-          endDate: endDate || undefined,
-          limit: pageSize,
+      const res = await listApplications({
+        ...toApplicationFilters(filters),
+        programId: resolvedProgramId,
+        sortBy,
+        sortOrder,
+        limit: pageSize,
         offset: (page - 1) * pageSize,
       });
       setItems(res.data);
@@ -244,16 +106,9 @@ export default function ParticipantsPage() {
   }, [
     resolvedProgramId,
     hasInvalidDateRange,
-    statusFilter,
-    categoryFilter,
-    search,
-    countryFilter,
-    registrationPaymentStatusFilter,
-    programPaymentStatusFilter,
+    filters,
     sortBy,
     sortOrder,
-    startDate,
-    endDate,
     page,
     pageSize,
   ]);
@@ -309,28 +164,6 @@ export default function ParticipantsPage() {
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
-  const clearFilters = useCallback(() => {
-    setSearchInput("");
-    lastSyncedSearch.current = "";
-    setError(null);
-    // Passing `null` resets every field to its parser default and drops it
-    // from the URL (clearOnDefault: true) — a single batched update.
-    void setFilters({
-      search: null,
-      status: null,
-      category: null,
-      country: null,
-      registrationPaymentStatus: null,
-      programPaymentStatus: null,
-      sortBy: null,
-      sortOrder: null,
-      startDate: null,
-      endDate: null,
-      pageSize: null,
-      page: null,
-    });
-  }, [setFilters]);
-
   const handleExport = useCallback(async () => {
     if (!resolvedBrandId) {
       setError("Export is unavailable because this program brand could not be resolved.");
@@ -346,98 +179,16 @@ export default function ParticipantsPage() {
     setError(null);
     try {
       await exportApplicationsExcel({
+        ...toApplicationFilters(filters),
         brandId: resolvedBrandId,
         programId: resolvedProgramId,
-        status: statusFilter || undefined,
-        search: search || undefined,
-        startDate: startDate || undefined,
-        endDate: endDate || undefined,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to export participants.");
     } finally {
       setExporting(false);
     }
-  }, [resolvedBrandId, resolvedProgramId, hasInvalidDateRange, statusFilter, search, startDate, endDate]);
-
-  // Chip keys that belong to the always-visible "primary" filters (Status,
-  // Category) rather than the collapsible advanced panel — used to derive
-  // `advancedFilterCount` below without double-counting.
-  const PRIMARY_CHIP_KEYS = useMemo(() => new Set(["status", "category"]), []);
-
-  const activeFilters: FilterPanelActiveFilter[] = useMemo(() => {
-    const chips: FilterPanelActiveFilter[] = [];
-    if (statusFilter) {
-      chips.push({
-        key: "status",
-        label: `Status: ${STATUS_FILTERS.find((o) => o.value === statusFilter)?.label ?? statusFilter}`,
-        onRemove: () => void setFilters({ status: null, page: 1 }),
-      });
-    }
-    if (categoryFilter) {
-      chips.push({
-        key: "category",
-        label: `Category: ${CATEGORY_FILTERS.find((o) => o.value === categoryFilter)?.label ?? categoryFilter}`,
-        onRemove: () => void setFilters({ category: null, page: 1 }),
-      });
-    }
-    if (countryFilter) {
-      chips.push({
-        key: "country",
-        label: `Country: ${countryFilter}`,
-        onRemove: () => void setFilters({ country: null, page: 1 }),
-      });
-    }
-    if (registrationPaymentStatusFilter) {
-      chips.push({
-        key: "registrationPaymentStatus",
-        label: `Reg. Payment: ${
-          PAYMENT_STATUS_FILTERS.find((o) => o.value === registrationPaymentStatusFilter)?.label ??
-          registrationPaymentStatusFilter
-        }`,
-        onRemove: () => void setFilters({ registrationPaymentStatus: null, page: 1 }),
-      });
-    }
-    if (programPaymentStatusFilter) {
-      chips.push({
-        key: "programPaymentStatus",
-        label: `Prog. Payment: ${
-          PAYMENT_STATUS_FILTERS.find((o) => o.value === programPaymentStatusFilter)?.label ??
-          programPaymentStatusFilter
-        }`,
-        onRemove: () => void setFilters({ programPaymentStatus: null, page: 1 }),
-      });
-    }
-    if (startDate) {
-      chips.push({
-        key: "startDate",
-        label: `Applied from: ${formatDate(startDate)}`,
-        onRemove: () => void setFilters({ startDate: null, page: 1 }),
-      });
-    }
-    if (endDate) {
-      chips.push({
-        key: "endDate",
-        label: `Applied to: ${formatDate(endDate)}`,
-        onRemove: () => void setFilters({ endDate: null, page: 1 }),
-      });
-    }
-    return chips;
-  }, [
-    statusFilter,
-    categoryFilter,
-    countryFilter,
-    registrationPaymentStatusFilter,
-    programPaymentStatusFilter,
-    startDate,
-    endDate,
-    setFilters,
-  ]);
-
-  const advancedFilterCount = useMemo(
-    () => activeFilters.filter((filter) => !PRIMARY_CHIP_KEYS.has(filter.key)).length,
-    [activeFilters, PRIMARY_CHIP_KEYS],
-  );
+  }, [resolvedBrandId, resolvedProgramId, hasInvalidDateRange, filters]);
 
   return (
     <main className="space-y-4">
@@ -477,158 +228,13 @@ export default function ParticipantsPage() {
           </div>
         </div>
 
-        <FilterPanel
-          search={{
-            value: searchInput,
-            onChange: setSearchInput,
-            placeholder: "Search by name or email...",
-          }}
-          primary={
-            <>
-              <div className="w-40">
-                <FilterSelect
-                  aria-label="Status"
-                  value={statusFilter}
-                  onChange={(e) => { void setFilters({ status: e.target.value || null, page: 1 }); }}
-                >
-                  {STATUS_FILTERS.map((option) => (
-                    <option key={option.value || "all"} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </FilterSelect>
-              </div>
-              <div className="w-48">
-                <FilterSelect
-                  aria-label="Category"
-                  value={categoryFilter}
-                  onChange={(e) => {
-                    void setFilters({ category: (e.target.value || null) as typeof categoryFilter | null, page: 1 });
-                  }}
-                >
-                  {CATEGORY_FILTERS.map((option) => (
-                    <option key={option.value || "all"} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </FilterSelect>
-              </div>
-            </>
-          }
-          advancedCount={advancedFilterCount}
-          activeFilters={activeFilters}
+        <ParticipantFilters
+          programId={resolvedProgramId}
+          values={filters}
+          onChange={updateFilters}
+          ffAnnounced
           resultCount={total}
-          onClear={clearFilters}
-          clearDisabled={!hasActiveFilters}
-          advanced={
-            <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(190px,1fr))]">
-              <FilterField label="Country" htmlFor="filter-country">
-                <Input
-                  id="filter-country"
-                  type="text"
-                  value={countryFilter}
-                  placeholder="e.g. Indonesia"
-                  onChange={(e) => { void setFilters({ country: e.target.value || null, page: 1 }); }}
-                  className="h-10 text-sm"
-                />
-              </FilterField>
-              <FilterField label="Reg. Payment" htmlFor="filter-reg-payment">
-                <FilterSelect
-                  id="filter-reg-payment"
-                  value={registrationPaymentStatusFilter}
-                  onChange={(e) => {
-                    void setFilters({
-                      registrationPaymentStatus: (e.target.value || null) as typeof registrationPaymentStatusFilter | null,
-                      page: 1,
-                    });
-                  }}
-                >
-                  {PAYMENT_STATUS_FILTERS.map((option) => (
-                    <option key={`reg-${option.value || "all"}`} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </FilterSelect>
-              </FilterField>
-              <FilterField label="Prog. Payment" htmlFor="filter-prog-payment">
-                <FilterSelect
-                  id="filter-prog-payment"
-                  value={programPaymentStatusFilter}
-                  onChange={(e) => {
-                    void setFilters({
-                      programPaymentStatus: (e.target.value || null) as typeof programPaymentStatusFilter | null,
-                      page: 1,
-                    });
-                  }}
-                >
-                  {PAYMENT_STATUS_FILTERS.map((option) => (
-                    <option key={`prog-${option.value || "all"}`} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </FilterSelect>
-              </FilterField>
-              <FilterField label="Applied from" htmlFor="filter-start-date">
-                <Input
-                  id="filter-start-date"
-                  type="date"
-                  value={startDate}
-                  max={endDate || undefined}
-                  onChange={(e) => { void setFilters({ startDate: e.target.value || null, page: 1 }); }}
-                  className="h-10 text-sm"
-                />
-              </FilterField>
-              <FilterField label="Applied to" htmlFor="filter-end-date">
-                <Input
-                  id="filter-end-date"
-                  type="date"
-                  value={endDate}
-                  min={startDate || undefined}
-                  onChange={(e) => { void setFilters({ endDate: e.target.value || null, page: 1 }); }}
-                  className="h-10 text-sm"
-                />
-              </FilterField>
-              <FilterField label="Sort by" htmlFor="filter-sort-by">
-                <FilterSelect
-                  id="filter-sort-by"
-                  value={sortBy}
-                  onChange={(e) => { void setFilters({ sortBy: e.target.value as typeof sortBy, page: 1 }); }}
-                >
-                  {SORT_BY_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </FilterSelect>
-              </FilterField>
-              <FilterField label="Sort order" htmlFor="filter-sort-order">
-                <FilterSelect
-                  id="filter-sort-order"
-                  value={sortOrder}
-                  onChange={(e) => { void setFilters({ sortOrder: e.target.value as typeof sortOrder, page: 1 }); }}
-                >
-                  {SORT_ORDER_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </FilterSelect>
-              </FilterField>
-              <FilterField label="Page size" htmlFor="filter-page-size">
-                <FilterSelect
-                  id="filter-page-size"
-                  value={pageSize}
-                  onChange={(e) => { void setFilters({ pageSize: Number(e.target.value), page: 1 }); }}
-                >
-                  {PAGE_SIZE_OPTIONS.map((size) => (
-                    <option key={size} value={size}>
-                      {size} / page
-                    </option>
-                  ))}
-                </FilterSelect>
-              </FilterField>
-            </div>
-          }
+          showListControls
         />
       </section>
 

@@ -2172,15 +2172,32 @@ export function deleteGatewayConfig(id: string): Promise<void> {
 
 type ScoreStatusValue = "pending" | "scored" | "go_to_interview" | "rejected" | "finalist" | "not_selected";
 
-export async function listApplications(params?: {
-  programId?: string;
-  participantId?: string;
+/** The people-selecting filters shared by the list, the export and the email composer (mirrors ParticipantEmailFiltersDto). */
+export type ApplicationFiltersInput = {
   status?: string;
-  category?: "fully_funded" | "self_funded";
+  category?: string;
   search?: string;
   country?: string;
-  registrationPaymentStatus?: "unpaid" | "paid" | "processing" | "failed" | "cancelled" | "refunded";
-  programPaymentStatus?: "unpaid" | "paid" | "processing" | "failed" | "cancelled" | "refunded";
+  registrationPaymentStatus?: string;
+  programPaymentStatus?: string;
+  startDate?: string;
+  endDate?: string;
+  fundingDecision?: "awarded" | "not_awarded" | "none";
+  participationCategoryId?: string;
+};
+
+const APPLICATION_FILTER_KEYS = [
+  "status", "category", "search", "country", "registrationPaymentStatus", "programPaymentStatus",
+  "startDate", "endDate", "fundingDecision", "participationCategoryId",
+] as const;
+
+function setApplicationFilters(q: URLSearchParams, filters: ApplicationFiltersInput | undefined) {
+  for (const key of APPLICATION_FILTER_KEYS) if (filters?.[key]) q.set(key, filters[key]);
+}
+
+export async function listApplications(params?: ApplicationFiltersInput & {
+  programId?: string;
+  participantId?: string;
   scoreStatus?: ScoreStatusValue | ScoreStatusValue[];
   sortBy?:
     | "updatedAt"
@@ -2194,8 +2211,6 @@ export async function listApplications(params?: {
     | "scoreTotal"
     | "scoreStatus";
   sortOrder?: "asc" | "desc";
-  startDate?: string;
-  endDate?: string;
   limit?: number;
   offset?: number;
   brandId?: string;
@@ -2203,17 +2218,10 @@ export async function listApplications(params?: {
   const q = new URLSearchParams();
   if (params?.programId) q.set("programId", params.programId);
   if (params?.participantId) q.set("participantId", params.participantId);
-  if (params?.status) q.set("status", params.status);
-  if (params?.category) q.set("category", params.category);
-  if (params?.search) q.set("search", params.search);
-  if (params?.country) q.set("country", params.country);
-  if (params?.registrationPaymentStatus) q.set("registrationPaymentStatus", params.registrationPaymentStatus);
-  if (params?.programPaymentStatus) q.set("programPaymentStatus", params.programPaymentStatus);
+  setApplicationFilters(q, params);
   if (params?.scoreStatus) q.set("scoreStatus", [params.scoreStatus].flat().join(","));
   if (params?.sortBy) q.set("sortBy", params.sortBy);
   if (params?.sortOrder) q.set("sortOrder", params.sortOrder);
-  if (params?.startDate) q.set("startDate", params.startDate);
-  if (params?.endDate) q.set("endDate", params.endDate);
   if (params?.limit !== undefined) q.set("limit", String(params.limit));
   if (params?.offset !== undefined) q.set("offset", String(params.offset));
   if (params?.brandId) q.set("brandId", params.brandId);
@@ -2237,6 +2245,16 @@ export function setApplicationsFundingDecision(
   );
 }
 
+export type ParticipationCategoryOption = { id: string; name: string };
+
+/** Active, non-deleted participation categories of a program (public endpoint). */
+export async function listParticipationCategories(programId: string): Promise<ParticipationCategoryOption[]> {
+  const rows = await request<Array<ParticipationCategoryOption & { isActive?: boolean; deletedAt?: string | null }>>(
+    `/programs/${encodeURIComponent(programId)}/participation-categories`,
+  );
+  return rows.filter((c) => c.isActive !== false && !c.deletedAt).map(({ id, name }) => ({ id, name }));
+}
+
 function extractDownloadFilename(contentDisposition: string | null): string | null {
   if (!contentDisposition) return null;
 
@@ -2249,27 +2267,16 @@ function extractDownloadFilename(contentDisposition: string | null): string | nu
   return basicMatch?.[1] ?? null;
 }
 
-export async function exportApplicationsExcel(params: {
+export async function exportApplicationsExcel(params: ApplicationFiltersInput & {
   brandId: string;
   programId?: string;
-  status?: string;
-  category?: string;
-  search?: string;
-  startDate?: string;
-  endDate?: string;
   scoreStatus?: ScoreStatusValue | ScoreStatusValue[];
-  registrationPaymentStatus?: string;
 }): Promise<void> {
   const q = new URLSearchParams();
   q.set("brandId", params.brandId);
   if (params.programId) q.set("programId", params.programId);
-  if (params.status) q.set("status", params.status);
-  if (params.category) q.set("category", params.category);
-  if (params.search) q.set("search", params.search);
-  if (params.startDate) q.set("startDate", params.startDate);
-  if (params.endDate) q.set("endDate", params.endDate);
+  setApplicationFilters(q, params);
   if (params.scoreStatus) q.set("scoreStatus", [params.scoreStatus].flat().join(","));
-  if (params.registrationPaymentStatus) q.set("registrationPaymentStatus", params.registrationPaymentStatus);
 
   const response = await fetch(buildApiUrl(`/applications/export?${q}`), {
     method: "GET",
