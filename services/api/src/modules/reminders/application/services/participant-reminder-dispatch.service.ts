@@ -67,14 +67,15 @@ export function buildBatchMessageId(reminderId: string, participantIds: string[]
  *    send row per recipient and sets audienceCount (see queueAudience); the
  *    email stays `sending`. An empty audience goes straight to `sent` with 0.
  * 2. Drip. At most DRIP_BATCH_SIZE recipients are published per tick across ALL
- *    sending emails, oldest first, so a bulk send cannot hold up another email.
- *    Per email the batch runs in a transaction that locks the reminder row and
+ *    sending emails, shared fairly (see dispatchDue): each takes an even share of
+ *    the remaining budget, newest first, so the oldest gets the leftovers and a
+ *    bulk send cannot hold up a small one. Per email the batch runs in a transaction that locks the reminder row and
  *    proceeds only if it is still `sending` (a cancel waits for the lock):
  *    first stop the email if most resolved sends failed (SES-outage breaker:
  *    >= 100 resolved and > 50% failed), else take queued rows, drop and cancel
  *    people deactivated since queuing, publish, flip them queued → pending. A crash between the
- *    last two republishes the same batch with the same messageId (notification
- *    dedupes on it); a failed publish leaves the rows queued for the next tick.
+ *    last two republishes the batch (same messageId if the same people; notification
+ *    dedupes on it, and per reminder and person even if the take size changed); a failed publish leaves the rows queued for the next tick.
  *    With no queued rows left the email becomes `sent` with the count of
  *    non-cancelled rows, or `failed` if audienceCount was never set (queuing
  *    did not complete). Cancelling a `sending` email cancels the remaining
@@ -116,12 +117,18 @@ export class ParticipantReminderDispatchService {
     for (const id of await this.reminderRepo.findDueIds(now, MAX_REMINDERS_PER_TICK)) {
       await this.guarded('claim', id, () => this.claimAndQueue(id, now));
     }
-    // Every take is a full DRIP_BATCH_SIZE, so a retried take (failed commit) is
-    // identical and keeps its messageId. That fixes the budget in whole takes.
+    // Fair share: walk the sending emails newest first; each takes an even share
+    // of what is left of the tick budget, so the oldest, which goes last, gets
+    // whatever the others did not need. A small email always gets >= its share
+    // (budget / emails) at once and cannot starve behind a big, older one.
+    // Take sizes vary, so a retried take may be a different batch: that is safe
+    // because notification dedupes each recipient per reminder, not per batch.
     const tick = { published: 0 };
-    for (const id of await this.reminderRepo.findSendingIds(MAX_REMINDERS_PER_TICK)) {
-      if (tick.published > 0) break;
-      await this.guarded('drip', id, () => this.dripBatch(id, tick));
+    const ids = await this.reminderRepo.findSendingIds(MAX_REMINDERS_PER_TICK); // oldest first
+    for (let i = ids.length - 1; i >= 0; i -= 1) {
+      const take = Math.ceil((DRIP_BATCH_SIZE - tick.published) / (i + 1));
+      if (take <= 0) break;
+      await this.guarded('drip', ids[i], () => this.dripBatch(ids[i], take, tick));
     }
   }
 
@@ -168,8 +175,8 @@ export class ParticipantReminderDispatchService {
     }
   }
 
-  /** Publishes one full take of an email's queued rows; counts them against the tick as soon as they are emitted. */
-  private async dripBatch(id: string, tick: { published: number }): Promise<void> {
+  /** Publishes up to `limit` of an email's queued rows; counts them against the tick as soon as they are emitted. */
+  private async dripBatch(id: string, limit: number, tick: { published: number }): Promise<void> {
     await this.prisma.$transaction(
       async (tx) => {
         const [locked] = await tx.$queryRaw<Array<{ status: string }>>`
@@ -188,7 +195,7 @@ export class ParticipantReminderDispatchService {
           return;
         }
 
-        const { participantIds, recipients } = await this.sendRepo.takeQueued(id, DRIP_BATCH_SIZE, tx);
+        const { participantIds, recipients } = await this.sendRepo.takeQueued(id, limit, tx);
         if (participantIds.length === 0) {
           if (reminder.audienceCount === null) {
             await this.reminderRepo.markFailed(id, PREPARE_FAILED, tx);
