@@ -28,6 +28,7 @@ import {
   HelpCircle,
   BookOpen,
   Handshake,
+  Contact,
   Mail,
   ShieldCheck,
   Shield,
@@ -195,6 +196,12 @@ export const programNavSections: NavSection[] = [
         label: "Affiliate Recap",
         href: "ambassadors/recap",
         icon: TrendingUp,
+      },
+      {
+        id: "partner-contacts",
+        label: "Partner contacts",
+        href: "contacts",
+        icon: Contact,
       },
       {
         id: "support-tickets",

@@ -69,6 +69,7 @@ export const permissionCategories: PermissionCategoryDefinition[] = [
       { key: "documents:write", label: "Manage documents", description: "Edit document templates and uploaded files." },
       { key: "partnerships:read", label: "View partnerships", description: "Access partnership records and content." },
       { key: "partnerships:write", label: "Manage partnerships", description: "Manage partnership records." },
+      { key: "contacts:manage", label: "Manage partner contacts", description: "Add, edit and unsubscribe YBB-wide partner and campus email contacts" },
     ],
   },
   {
@@ -125,6 +126,8 @@ const menuPermissionRules: Record<string, string[]> = {
   ambassadors: ["participants:read", "participants:write", "program:write"],
   // AMBASSADOR_RECAP_PERMISSIONS in services/api ambassador-access.util.ts.
   "ambassadors-recap": ["ambassadors:recap", "participants:read", "participants:write", "program:write"],
+  // services/api partner-contacts controller: contacts:manage only, no program:write fallback.
+  "partner-contacts": ["contacts:manage"],
   "support-tickets": ["support:read", "support:write", "admin.manage"],
   "media-library": ["media:read", "media:write", "content:read", "content:write", "program:write"],
   submissions: ["applications:read", "applications:write", "review:read", "review:write", "program:write"],
