@@ -21,19 +21,18 @@ function row(over: Record<string, unknown> = {}, email = 'ada@example.com', full
 
 describe('ParticipantEmailAudienceService', () => {
   let findMany: jest.Mock;
-  let count: jest.Mock;
   let service: ParticipantEmailAudienceService;
 
   beforeEach(() => {
     findMany = jest.fn().mockResolvedValue([row()]);
-    count = jest.fn().mockResolvedValue(1);
     service = new ParticipantEmailAudienceService({
-      participantApplication: { findMany, count },
+      participantApplication: { findMany },
     } as unknown as PrismaReadService);
   });
 
   it('scopes to the program and active participants, then ANDs in the filters', async () => {
     await service.preview('prog-1', { status: ApplicationStatus.SUBMITTED, fundingDecision: 'none' });
+    await service.count('prog-1', { status: ApplicationStatus.SUBMITTED, fundingDecision: 'none' });
 
     const expected = {
       programId: 'prog-1',
@@ -42,21 +41,33 @@ describe('ParticipantEmailAudienceService', () => {
       status: 'submitted',
       fundingDecision: null,
     };
-    expect(count).toHaveBeenCalledWith({ where: expected });
-    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expected, take: 200 }));
+    for (const call of findMany.mock.calls) expect(call[0].where).toEqual(expected);
+    expect(findMany).toHaveBeenCalledTimes(2);
   });
 
-  it('preview returns the true count and the member list', async () => {
-    count.mockResolvedValue(512);
-    const result = await service.preview('prog-1', {}, 50);
-    expect(result.count).toBe(512);
-    expect(result.listLimit).toBe(50);
-    expect(result.members[0]).toMatchObject({
-      applicationId: 'app-1',
-      participantId: 'p-1',
-      participantName: 'Ada Lovelace',
-      email: 'ada@example.com',
-    });
+  it('preview lists the first listLimit people and counts every person', async () => {
+    findMany.mockResolvedValue(
+      ['a', 'b', 'c'].map((n, i) =>
+        row({ id: `app-${n}`, participant: { id: `p-${n}`, fullName: n, user: { id: `u-${i}`, email: `${n}@x.com` } } }),
+      ),
+    );
+    const result = await service.preview('prog-1', {}, 2);
+    expect(result.count).toBe(3);
+    expect(result.listLimit).toBe(2);
+    expect(result.members.map((m) => m.email)).toEqual(['a@x.com', 'b@x.com']);
+    expect(result.members[0]).toMatchObject({ applicationId: 'app-a', participantId: 'p-a', participantName: 'a' });
+  });
+
+  it('count, preview.count and findRecipients.length are the same number of people', async () => {
+    findMany.mockResolvedValue([
+      row({ id: 'app-1' }, 'A@x.com', 'First'),
+      row({ id: 'app-2', participant: { id: 'p-2', fullName: 'Dup', user: { id: 'u-2', email: 'a@x.com ' } } }),
+      row({ id: 'app-3', participant: { id: 'p-3', fullName: 'Other', user: { id: 'u-3', email: 'b@x.com' } } }),
+    ]);
+    const filters = {};
+    expect(await service.count('prog-1', filters)).toBe(2);
+    expect((await service.preview('prog-1', filters)).count).toBe(2);
+    expect((await service.findRecipients('prog-1', filters)).length).toBe(2);
   });
 
   it('findRecipients orders by createdAt, id and is not capped', async () => {

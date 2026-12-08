@@ -28,6 +28,11 @@ const AUDIENCE_ROW_SELECT = {
   },
 } satisfies Prisma.ParticipantApplicationSelect;
 
+// count() only needs the email to dedupe; skip personalData for what can be 20k rows.
+const COUNT_ROW_SELECT = {
+  participant: { select: { user: { select: { email: true } } } },
+} satisfies Prisma.ParticipantApplicationSelect;
+
 type AudienceRow = Prisma.ParticipantApplicationGetPayload<{ select: typeof AUDIENCE_ROW_SELECT }>;
 
 // Stable order so previews, sends and the dedupe's "earliest application" agree.
@@ -54,8 +59,14 @@ export class ParticipantEmailAudienceService {
     };
   }
 
-  count(programId: string, filters: ApplicationFilters): Promise<number> {
-    return this.readPrisma.participantApplication.count({ where: this.buildWhere(programId, filters) });
+  /** People, not applications: equals findRecipients().length for the same filters. */
+  async count(programId: string, filters: ApplicationFilters): Promise<number> {
+    const rows = await this.readPrisma.participantApplication.findMany({
+      where: this.buildWhere(programId, filters),
+      select: COUNT_ROW_SELECT,
+      orderBy: AUDIENCE_ORDER,
+    });
+    return uniqueByEmail(rows).length;
   }
 
   async preview(
@@ -63,41 +74,41 @@ export class ParticipantEmailAudienceService {
     filters: ApplicationFilters,
     listLimit: number = REMINDER_AUDIENCE_PREVIEW_LIMIT,
   ): Promise<ReminderAudiencePreviewResult> {
-    const where = this.buildWhere(programId, filters);
-    const [count, rows] = await Promise.all([
-      this.readPrisma.participantApplication.count({ where }),
-      this.readPrisma.participantApplication.findMany({
-        where,
-        select: AUDIENCE_ROW_SELECT,
-        orderBy: AUDIENCE_ORDER,
-        take: listLimit,
-      }),
-    ]);
-    return { count, members: rows.map(toAudienceMember), listLimit };
+    const people = await this.loadPeople(programId, filters);
+    return { count: people.length, members: people.slice(0, listLimit).map(toAudienceMember), listLimit };
   }
 
   /** Unbounded on purpose: a send must not silently skip anyone past a preview cap. */
   async findRecipients(programId: string, filters: ApplicationFilters): Promise<ParticipantReminderRecipient[]> {
+    const people = await this.loadPeople(programId, filters);
+    return people.map((row) => ({
+      participantId: row.participant.id,
+      userId: row.participant.user.id,
+      email: row.participant.user.email,
+      fullName: displayName(row) || 'Participant',
+    }));
+  }
+
+  private async loadPeople(programId: string, filters: ApplicationFilters): Promise<AudienceRow[]> {
     const rows = await this.readPrisma.participantApplication.findMany({
       where: this.buildWhere(programId, filters),
       select: AUDIENCE_ROW_SELECT,
       orderBy: AUDIENCE_ORDER,
     });
-
-    // Two accounts can share an address; mail it once, to the earliest application.
-    const byEmail = new Map<string, ParticipantReminderRecipient>();
-    for (const row of rows) {
-      const key = row.participant.user.email.trim().toLowerCase();
-      if (byEmail.has(key)) continue;
-      byEmail.set(key, {
-        participantId: row.participant.id,
-        userId: row.participant.user.id,
-        email: row.participant.user.email,
-        fullName: displayName(row) || 'Participant',
-      });
-    }
-    return [...byEmail.values()];
+    return uniqueByEmail(rows);
   }
+}
+
+// The one dedupe: two accounts can share an address; mail it once, to the earliest application.
+// Rows arrive ordered (createdAt, id), so the first seen is the earliest.
+function uniqueByEmail<T extends { participant: { user: { email: string } } }>(rows: T[]): T[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = row.participant.user.email.trim().toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 // participants.full_name is '' until onboarding; the real name may only be in personal_data.
