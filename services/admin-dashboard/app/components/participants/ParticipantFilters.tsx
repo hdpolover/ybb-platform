@@ -60,6 +60,8 @@ const SORT_ORDER_OPTIONS = [
   { value: "asc", label: "Ascending" },
 ];
 
+const FF_HINT_ID = "filter-ff-result-hint";
+
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
 
 // A null value resets the field to its parser default (nuqs semantics).
@@ -98,9 +100,18 @@ export function ParticipantFilters({
   showListControls = false,
 }: ParticipantFiltersProps) {
   const [categories, setCategories] = useState<ParticipationCategoryOption[]>([]);
+  const [categoriesLoaded, setCategoriesLoaded] = useState(false);
   useEffect(() => {
     if (!programId) return;
-    listParticipationCategories(programId).then(setCategories).catch(() => setCategories([]));
+    let ignore = false; // a stale response for a previous program must not overwrite a newer one
+    setCategoriesLoaded(false);
+    listParticipationCategories(programId)
+      .then((rows) => !ignore && setCategories(rows))
+      .catch(() => !ignore && setCategories([]))
+      .finally(() => !ignore && setCategoriesLoaded(true));
+    return () => {
+      ignore = true;
+    };
   }, [programId]);
 
   // Local input state so typing feels instant; synced to the URL-backed filter on a short debounce.
@@ -123,7 +134,11 @@ export function ParticipantFilters({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchInput]);
 
-  const categoryName = (id: string) => categories.find((c) => c.id === id)?.name ?? id;
+  // An applied id missing from the list (fetch failed, or the category is inactive) stays visible instead of reading as "All".
+  const selectedCategoryMissing =
+    categoriesLoaded && Boolean(values.participationCategoryId) && !categories.some((c) => c.id === values.participationCategoryId);
+  const categoryName = (id: string) =>
+    categories.find((c) => c.id === id)?.name ?? (categoriesLoaded ? "Unknown category" : "…");
 
   const activeFilters: FilterPanelActiveFilter[] = useMemo(() => {
     const chip = (key: keyof ParticipantFilterValues, label: string): FilterPanelActiveFilter => ({
@@ -221,12 +236,17 @@ export function ParticipantFilters({
               value={values.fundingDecision}
               onChange={select("fundingDecision")}
               disabled={!ffAnnounced}
-              title={ffAnnounced ? undefined : "Available once FF results are announced"}
+              aria-describedby={ffAnnounced ? undefined : FF_HINT_ID}
             >
               {FF_RESULT_FILTERS.map((o) => (
                 <option key={o.value || "all"} value={o.value}>{o.label}</option>
               ))}
             </FilterSelect>
+            {!ffAnnounced && (
+              <p id={FF_HINT_ID} className="text-[11px] text-zinc-500">
+                FF results aren&apos;t announced yet
+              </p>
+            )}
           </FilterField>
           <FilterField label="Participation category" htmlFor="filter-participation-category">
             <FilterSelect
@@ -235,6 +255,7 @@ export function ParticipantFilters({
               onChange={select("participationCategoryId")}
             >
               <option value="">All</option>
+              {selectedCategoryMissing && <option value={values.participationCategoryId}>Unknown category</option>}
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
