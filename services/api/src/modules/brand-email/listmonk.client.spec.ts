@@ -120,9 +120,10 @@ describe('ListmonkClient', () => {
             expect(call().url).toBe('https://lists.example.com/api/subscribers?list_id=3&per_page=all');
         });
 
-        it('getSubscriber returns null on 404 and rethrows other failures', async () => {
+        it('getSubscriber returns null on 404 or 400 (unknown id) and rethrows other failures', async () => {
             const fail = (status: number) => Promise.resolve({ ok: false, status, text: () => Promise.resolve('') } as Response);
-            fetchMock.mockReturnValueOnce(fail(404)).mockReturnValueOnce(fail(500));
+            fetchMock.mockReturnValueOnce(fail(404)).mockReturnValueOnce(fail(400)).mockReturnValueOnce(fail(500));
+            expect(await makeClient().getSubscriber(9)).toBeNull();
             expect(await makeClient().getSubscriber(9)).toBeNull();
             await expect(makeClient().getSubscriber(9)).rejects.toMatchObject({ status: 500 });
             expect(call().url).toBe('https://lists.example.com/api/subscribers/9');
@@ -131,9 +132,15 @@ describe('ListmonkClient', () => {
         it('findSubscriberByEmail exact-matches case-insensitively among fuzzy results', async () => {
             fetchMock.mockReturnValueOnce(ok({ data: { results: [sub({ id: 1, email: 'aa@x.org' }), sub({ id: 2, email: 'A@X.org' })] } }));
             expect((await makeClient().findSubscriberByEmail('a@x.org'))?.id).toBe(2);
-            expect(call().url).toBe('https://lists.example.com/api/subscribers?search=a%40x.org&per_page=50');
+            expect(call().url).toBe('https://lists.example.com/api/subscribers?search=%5Ea%40x%5C.org%24&per_page=50');
             fetchMock.mockReturnValueOnce(ok({ data: { results: [sub({ email: 'aa@x.org' })] } }));
             expect(await makeClient().findSubscriberByEmail('a@x.org')).toBeNull();
+        });
+
+        it('findSubscriberByEmail escapes regex metacharacters in the search pattern', async () => {
+            fetchMock.mockReturnValueOnce(ok({ data: { results: [sub({ email: 'a+b@x.org' })] } }));
+            expect((await makeClient().findSubscriberByEmail('a+b@x.org'))?.email).toBe('a+b@x.org');
+            expect(call().url).toContain('search=%5Ea%5C%2Bb%40x%5C.org%24');
         });
 
         it('createSubscriber posts an enabled, preconfirmed subscriber', async () => {

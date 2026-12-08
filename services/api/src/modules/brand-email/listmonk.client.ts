@@ -130,16 +130,20 @@ export class ListmonkClient implements OnModuleInit {
         try {
             return (await this.request<{ data: ListmonkSubscriber }>('GET', `${SUBSCRIBER_PATH}/${id}`)).data;
         } catch (err) {
-            if (err instanceof ListmonkError && err.status === 404) return null;
+            // Listmonk answers 400 (not 404) for an unknown id.
+            if (err instanceof ListmonkError && (err.status === 404 || err.status === 400)) return null;
             throw err;
         }
     }
 
-    /** `search` is fuzzy (a domain matches many rows), so keep only the exact address. */
+    /**
+     * Listmonk v6.2.0 `search` is an unanchored case-insensitive regex (`email ~* $3`), so the address is
+     * escaped and anchored, then filtered to the exact match anyway.
+     */
     async findSubscriberByEmail(email: string): Promise<ListmonkSubscriber | null> {
         const res = await this.request<{ data: { results: ListmonkSubscriber[] } }>(
             'GET',
-            `${SUBSCRIBER_PATH}?search=${encodeURIComponent(email)}&per_page=50`,
+            `${SUBSCRIBER_PATH}?search=${encodeURIComponent(`^${email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)}&per_page=50`,
         );
         const wanted = email.toLowerCase();
         return res.data?.results?.find((s) => s.email.toLowerCase() === wanted) ?? null;
