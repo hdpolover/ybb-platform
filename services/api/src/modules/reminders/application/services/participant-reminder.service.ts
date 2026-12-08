@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
-import { renderReminderTokens } from '@shared/utils/reminder-message-tokens.util';
+import { renderReminderSubjectTokens, renderReminderTokens } from '@shared/utils/reminder-message-tokens.util';
 import { ParticipantReminderRepository } from '../../infrastructure/persistence/participant-reminder.repository';
 import { ParticipantReminderSendRepository } from '../../infrastructure/persistence/participant-reminder-send.repository';
 import { ReminderAudienceRegistry } from './reminder-audience.registry';
@@ -111,12 +111,13 @@ export class ParticipantReminderService {
     const audiencePreview = await this.previewAudience(programId, audience);
     const program = await this.assertProgramExists(programId);
     const participantName = audiencePreview.members[0]?.participantName ?? 'Participant';
-    const values = { participantName, programName: program.name };
+    // The real payments URL is per brand and resolved at send time; the preview keeps the token visible.
+    const values = { participantName, programName: program.name, paymentsUrl: '{{payments_url}}' };
 
     return {
       ...audiencePreview,
       preview: {
-        subject: renderReminderTokens(subject, values),
+        subject: renderReminderSubjectTokens(subject, values),
         body: renderReminderTokens(body, values),
       },
     };
