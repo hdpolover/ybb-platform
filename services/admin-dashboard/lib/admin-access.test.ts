@@ -17,6 +17,8 @@ const ROLES: Record<string, string[]> = {
   reviewer: ["program:read", "applications:read", "applications:write", "review:read", "review:write", "documents:read"],
   programAdmin: ["program:read", "program:write", "applications:read", "applications:write", "participants:read", "participants:write", "payments:read", "documents:read", "announcements:read", "media:read"],
   affiliateRecap: ["ambassadors:recap"],
+  partnerContacts: ["contacts:manage"],
+  programWriter: ["program:write"],
 };
 
 const can = (role: string, action: keyof typeof programWritePermissions) =>
@@ -124,6 +126,12 @@ describe("menu rules against prod roles", () => {
     ["digitalMarketing", "ambassadors-recap", true],
     ["programAdmin", "ambassadors-recap", true],
     ["reviewer", "ambassadors-recap", false],
+    // contacts:manage is its own key: program:write (or any broad program role) does not open the YBB-wide contact list.
+    ["partnerContacts", "partner-contacts", true],
+    ["partnerContacts", "participants", false],
+    ["programWriter", "partner-contacts", false],
+    ["programAdmin", "partner-contacts", false],
+    ["digitalMarketing", "partner-contacts", false],
   ] as const)("%s sees %s: %s", (role, menuId, expected) => {
     expect(sees(role, menuId)).toBe(expected);
   });

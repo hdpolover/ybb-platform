@@ -172,7 +172,7 @@ async function readErrorMessage(response: Response): Promise<string> {
   return `Request failed with status ${response.status}.`;
 }
 
-async function request<T>(
+export async function request<T>(
   path: string,
   init?: RequestInit,
   options?: { unwrapData?: boolean },
