@@ -60,3 +60,18 @@ export function renderReminderTokens(
     escapeHtml(values[TOKEN_VALUE[token]]),
   );
 }
+
+// Subjects are plain text, not HTML: substitute the same tokens WITHOUT
+// escaping. {{payments_url}} is deliberately not a subject token.
+export function renderReminderSubjectTokens(
+  text: string,
+  values: Pick<ReminderTokenValues, 'participantName' | 'programName'>,
+): string {
+  return text.replace(
+    /\{\{(participant_name|program_name)\}\}/g,
+    (_match, token: string) =>
+      token === 'participant_name'
+        ? values.participantName
+        : values.programName,
+  );
+}

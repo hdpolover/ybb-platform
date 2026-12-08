@@ -7,10 +7,12 @@ import * as path from 'path';
 import { Resend } from 'resend';
 import { maskEmail } from '../../common/logging/safe-log';
 import {
-  inlineEmailStyles,
-  sanitizeEmailHtml,
+  sanitizeAndStyleEmailHtml,
 } from '../../common/utils/email-html.sanitizer';
-import { renderReminderTokens } from '../../common/utils/reminder-message-tokens';
+import {
+  renderReminderSubjectTokens,
+  renderReminderTokens,
+} from '../../common/utils/reminder-message-tokens';
 import { EmailTemplate } from '../../common/types/notification';
 
 interface ManagedEmailTemplate {
@@ -1752,12 +1754,7 @@ export class EmailService {
       data.paymentsUrl?.trim() || this.resolvePaymentsUrl(data.brand);
     const values = { participantName, programName, paymentsUrl };
 
-    // The subject is plain text, so it must not get the HTML-escaped values.
-    const subject = data.subject.replace(
-      /\{\{(participant_name|program_name)\}\}/g,
-      (_m, token: string) =>
-        token === 'participant_name' ? participantName : programName,
-    );
+    const subject = renderReminderSubjectTokens(data.subject, values);
 
     const templateData = this.enrichTemplateData({
       name: participantName,
@@ -1773,9 +1770,9 @@ export class EmailService {
     if (data.bodyFormat === 'html') {
       const accent =
         this.normalizeHexColor((data.brand as any)?.primaryColor) ?? '#1C57B3';
-      body = inlineEmailStyles(
-        renderReminderTokens(sanitizeEmailHtml(data.body), values),
-        accent,
+      body = renderReminderTokens(
+        sanitizeAndStyleEmailHtml(data.body, accent),
+        values,
       );
     } else {
       // Escape first, substitute second: the token values are escaped by

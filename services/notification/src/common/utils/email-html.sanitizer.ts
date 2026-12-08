@@ -65,56 +65,89 @@ const ALLOWED_STYLES = {
 
 const dropUnless =
   (attr: 'href' | 'src', ok: (v: string) => boolean) =>
-  (tagName: string, attribs: sanitizeHtml.Attributes) => {
+  (attribs: sanitizeHtml.Attributes): sanitizeHtml.Attributes => {
     const value = attribs[attr]?.trim();
     const rest = { ...attribs };
     delete rest[attr];
-    return {
-      tagName,
-      attribs: value && ok(value) ? { ...rest, [attr]: value } : rest,
-    };
+    return value && ok(value) ? { ...rest, [attr]: value } : rest;
   };
 
-export function sanitizeEmailHtml(html: string): string {
-  return sanitizeHtml(html, {
-    allowedTags: ALLOWED_TAGS,
-    allowedAttributes: { '*': ALLOWED_ATTRIBUTES },
-    allowedStyles: ALLOWED_STYLES,
-    allowedSchemes: ['http', 'https', 'mailto'],
-    allowProtocolRelative: false,
-    transformTags: {
-      a: dropUnless('href', (v) => SAFE_HREF.test(v) || v === PAYMENTS_TOKEN),
-      img: dropUnless('src', (v) => SAFE_SRC.test(v)),
-    },
-  });
-}
+const cleanHref = dropUnless(
+  'href',
+  (v) => SAFE_HREF.test(v) || v === PAYMENTS_TOKEN,
+);
+const cleanSrc = dropUnless('src', (v) => SAFE_SRC.test(v));
+
+// target="_blank" without rel hands the opened page a window.opener handle.
+const withSafeRel = (attribs: sanitizeHtml.Attributes) =>
+  attribs.target ? { ...attribs, rel: 'noopener noreferrer' } : attribs;
 
 const DEFAULT_STYLE: Record<string, string> = {
   p: 'margin:0 0 12px',
   img: 'max-width:100%;height:auto',
 };
 
-/**
- * Adds the default inline styles email clients need (they ignore <style>).
- * Runs on already-sanitised markup, where every attribute is double-quoted and
- * `>` inside a value is escaped, so a tag-level regex is safe. Defaults go
- * first so an author's own style declaration wins.
- */
-export function inlineEmailStyles(html: string, accentColor: string): string {
-  const defaults: Record<string, string> = {
-    ...DEFAULT_STYLE,
-    a: `color:${accentColor}`,
-  };
-  return html.replace(
-    /<(p|img|a)(\s[^>]*?)?(\s*\/)?>/gi,
-    (_m: string, tag: string, attrs = '', selfClose = '') => {
-      const base = defaults[tag.toLowerCase()];
-      const existing = /\sstyle="([^"]*)"/i.exec(attrs as string);
-      if (existing) {
-        const merged = `${base};${existing[1]}`;
-        return `<${tag}${(attrs as string).replace(existing[0], ` style="${merged}"`)}${selfClose}>`;
-      }
-      return `<${tag}${attrs} style="${base}"${selfClose}>`;
+// Defaults are added by transformTags, which runs BEFORE sanitize-html filters
+// styles, so exactly these declarations are allow-listed per tag. They are
+// placed first so an author's own (allowed) declaration comes later and wins.
+const DEFAULT_STYLE_ALLOWANCE = {
+  p: { margin: [/^0 0 12px$/] },
+  img: { 'max-width': [/^100%$/], height: [/^auto$/] },
+};
+
+function build(html: string, accentColor?: string): string {
+  const withDefault = (
+    tagName: string,
+    attribs: sanitizeHtml.Attributes,
+    base: string | undefined,
+  ) => ({
+    tagName,
+    attribs: base
+      ? {
+          ...attribs,
+          style: attribs.style ? `${base};${attribs.style}` : base,
+        }
+      : attribs,
+  });
+  const styled = accentColor !== undefined;
+  return sanitizeHtml(html, {
+    allowedTags: ALLOWED_TAGS,
+    allowedAttributes: { '*': ALLOWED_ATTRIBUTES },
+    allowedStyles: styled
+      ? { ...ALLOWED_STYLES, ...DEFAULT_STYLE_ALLOWANCE }
+      : ALLOWED_STYLES,
+    allowedSchemes: ['http', 'https', 'mailto'],
+    allowProtocolRelative: false,
+    transformTags: {
+      p: (tagName, attribs) =>
+        withDefault(tagName, attribs, styled ? DEFAULT_STYLE.p : undefined),
+      img: (tagName, attribs) =>
+        withDefault(
+          tagName,
+          cleanSrc(attribs),
+          styled ? DEFAULT_STYLE.img : undefined,
+        ),
+      a: (tagName, attribs) =>
+        withDefault(
+          tagName,
+          withSafeRel(cleanHref(attribs)),
+          styled ? `color:${accentColor}` : undefined,
+        ),
     },
-  );
+  });
+}
+
+export function sanitizeEmailHtml(html: string): string {
+  return build(html);
+}
+
+/**
+ * Sanitise AND add the default inline styles email clients need (they ignore
+ * <style>), in one parse: p margin, responsive img, brand-coloured links.
+ */
+export function sanitizeAndStyleEmailHtml(
+  html: string,
+  accentColor: string,
+): string {
+  return build(html, accentColor);
 }

@@ -1,5 +1,8 @@
 // src/common/utils/email-html.sanitizer.spec.ts
-import { inlineEmailStyles, sanitizeEmailHtml } from './email-html.sanitizer';
+import {
+  sanitizeAndStyleEmailHtml,
+  sanitizeEmailHtml,
+} from './email-html.sanitizer';
 
 describe('sanitizeEmailHtml', () => {
   it('strips script tags and their content', () => {
@@ -50,17 +53,45 @@ describe('sanitizeEmailHtml', () => {
   });
 });
 
-describe('inlineEmailStyles', () => {
+describe('sanitizeEmailHtml target/rel', () => {
+  it('forces rel="noopener noreferrer" when target is present', () => {
+    const out = sanitizeEmailHtml(
+      '<a href="https://x.com" target="_blank" rel="opener">c</a>',
+    );
+    expect(out).toContain('target="_blank"');
+    expect(out).toContain('rel="noopener noreferrer"');
+    expect(out).not.toContain('rel="opener"');
+  });
+});
+
+describe('sanitizeAndStyleEmailHtml', () => {
   it('adds p, img and a defaults and lets an existing style win', () => {
-    const out = inlineEmailStyles(
-      '<p>a</p><p style="color:#fff">b</p><img src="https://x.com/a.png" /><a href="https://x.com">c</a>',
+    const out = sanitizeAndStyleEmailHtml(
+      '<p>a</p><p style="color:#fff">b</p><img src="https://x.com/a.png" /><a href="https://x.com" style="color:#000">c</a><a href="https://y.com">d</a>',
       '#123456',
     );
     expect(out).toContain('<p style="margin:0 0 12px">a</p>');
     expect(out).toContain('<p style="margin:0 0 12px;color:#fff">b</p>');
     expect(out).toContain('style="max-width:100%;height:auto"');
+    expect(out).toContain('style="color:#123456;color:#000"');
     expect(out).toContain(
-      '<a href="https://x.com" style="color:#123456">c</a>',
+      '<a href="https://y.com" style="color:#123456">d</a>',
     );
+  });
+
+  it('is not fooled by "style=" inside another attribute value', () => {
+    const out = sanitizeAndStyleEmailHtml(
+      '<p title="a style=" class="x">hi</p>',
+      '#123456',
+    );
+    expect(out).toContain('title="a style="');
+    expect(out).toContain('class="x"');
+    expect(out).toContain('style="margin:0 0 12px"');
+  });
+
+  it('does not let an author set other margins', () => {
+    expect(
+      sanitizeAndStyleEmailHtml('<p style="margin:0 0 99px">a</p>', '#123456'),
+    ).toBe('<p style="margin:0 0 12px">a</p>');
   });
 });
