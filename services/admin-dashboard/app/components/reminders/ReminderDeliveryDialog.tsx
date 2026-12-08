@@ -39,12 +39,16 @@ const STATUS_VARIANT: Record<
   sent: "success",
   failed: "destructive",
   pending: "secondary",
+  queued: "secondary",
+  cancelled: "secondary",
 };
 
 const STATUS_LABEL: Record<ParticipantReminderRecipientSend["status"], string> = {
   sent: "Sent",
   failed: "Failed",
   pending: "Pending",
+  queued: "Queued",
+  cancelled: "Cancelled",
 };
 
 // ─── Main Component ───────────────────────────────────────────────────────────
@@ -68,19 +72,19 @@ export function ReminderDeliveryDialog({
         <DialogHeader>
           <DialogTitle>Email delivery — {delivery.subject}</DialogTitle>
           <DialogDescription>
-            Who this reminder was sent to when it went out at{" "}
+            Who this email was sent to when it went out at{" "}
             {formatWib(delivery.sentAt ?? delivery.dispatchedAt)}.
           </DialogDescription>
         </DialogHeader>
 
         {dispatchedToNobody ? (
           <p className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-            Nobody owed the registration fee when this reminder came due, so no email
+            Nobody matched the recipient filters when this email came due, so nothing
             was sent. That is a completed run, not a failed one.
           </p>
         ) : !delivery.hasSendLog ? (
           <p className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-            No delivery records for this reminder yet. If it has not reached its send
+            No delivery records for this email yet. If it has not reached its send
             time, this is expected — it has not fanned out.
           </p>
         ) : (

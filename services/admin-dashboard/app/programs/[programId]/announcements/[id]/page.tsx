@@ -162,10 +162,6 @@ export default function ProgramAnnouncementDetailPage() {
             {announcement.isPinned ? "Yes" : "No"}
           </Field>
 
-          <Field label="Send Email">
-            {announcement.sendEmail ? "Yes" : "No"}
-          </Field>
-
           <Field label="Tags">
             {(announcement.tags ?? []).length > 0 ? (
               <div className="flex flex-wrap gap-1">

@@ -241,7 +241,7 @@ export const programNavSections: NavSection[] = [
         ],
       },
       { id: "announcements", label: "Announcements", href: "announcements", icon: Bell },
-      { id: "reminders", label: "Reminders", href: "reminders", icon: MailWarning },
+      { id: "reminders", label: "Emails", href: "emails", icon: MailWarning },
       { id: "partnerships", label: "Partnerships", href: "partnerships", icon: Handshake },
     ],
   },

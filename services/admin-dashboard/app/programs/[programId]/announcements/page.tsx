@@ -186,11 +186,6 @@ export default function ProgramAnnouncementsPage() {
                               Pinned
                             </span>
                           )}
-                          {item.sendEmail && (
-                            <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
-                              Email
-                            </span>
-                          )}
                           {(item.tags ?? []).slice(0, 3).map((tag) => (
                             <span
                               key={tag}
