@@ -73,6 +73,8 @@ function isAllowedImage(src: string, hosts: readonly string[]): boolean {
   }
 }
 
+const keepHref = keepAttrIf('href', (v) => SAFE_HREF.test(v) || v === PAYMENTS_TOKEN);
+
 /**
  * `imageHosts` is the exact hostname allowlist for <img>. Fails closed: an
  * empty list removes every image (unlike getMaskableHosts' "empty = allow all").
@@ -85,7 +87,10 @@ export function sanitizeEmailHtml(html: string, imageHosts: readonly string[]): 
     allowedSchemes: ['http', 'https', 'mailto'],
     allowProtocolRelative: false,
     transformTags: {
-      a: keepAttrIf('href', (v) => SAFE_HREF.test(v) || v === PAYMENTS_TOKEN),
+      a: (tagName, attribs) => {
+        const { tagName: tag, attribs: kept } = keepHref(tagName, attribs);
+        return { tagName: tag, attribs: kept.target ? { ...kept, rel: 'noopener noreferrer' } : kept };
+      },
       img: keepAttrIf('src', (v) => isAllowedImage(v, imageHosts)),
     },
     // An img that lost its src (or never had an allowed one) is removed entirely.

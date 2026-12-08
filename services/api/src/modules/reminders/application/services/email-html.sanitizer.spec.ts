@@ -23,6 +23,13 @@ describe('sanitizeEmailHtml', () => {
     expect(out).toContain('<a href="{{payments_url}}">Pay</a>');
   });
 
+  it('forces rel="noopener noreferrer" on links that set a target', () => {
+    const out = sanitizeEmailHtml('<a target="_blank" rel="opener" href="https://x.com">x</a>', HOSTS);
+    expect(out).toContain('rel="noopener noreferrer"');
+    expect(out).toContain('target="_blank"');
+    expect(out).not.toContain('opener"');
+  });
+
   it('keeps an img only when it is https and on an allowed host', () => {
     const out = sanitizeEmailHtml(
       '<img src="https://evil.com/a.png"><img src="http://cdn.ybbhub.com/a.png">' +

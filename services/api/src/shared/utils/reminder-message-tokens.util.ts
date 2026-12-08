@@ -16,10 +16,10 @@
  *
  * MIRRORED in services/notification at
  * src/common/utils/reminder-message-tokens.ts, which is what actually renders
- * the outgoing mail (the subject helper below is API-side only for now). That service has no dependency on this one (same reason
- * truncateSendError is duplicated on both sides), so the copies must be kept
- * in step by hand. The API's copy exists so the admin preview shows exactly
- * what will be sent.
+ * the outgoing mail, including its own renderReminderSubjectTokens. That
+ * service has no dependency on this one (same reason truncateSendError is
+ * duplicated on both sides), so the copies must be kept in step by hand. The
+ * API's copy exists so the admin preview shows exactly what will be sent.
  */
 
 export interface ReminderTokenValues {
