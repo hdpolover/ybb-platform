@@ -1,76 +1,6 @@
 // src/modules/reminders/application/services/participant-reminder.service.spec.ts
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { ParticipantReminderService } from './participant-reminder.service';
-import { ParticipantReminderRepository } from '../../infrastructure/persistence/participant-reminder.repository';
-import { ParticipantReminderSendRepository } from '../../infrastructure/persistence/participant-reminder-send.repository';
-import { ParticipantEmailAudienceService } from './participant-email-audience.service';
-import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
-
-const FUTURE = '2099-01-01T08:00:00+07:00';
-const PAST = '2020-01-01T08:00:00+07:00';
-
-const row = (overrides: Record<string, unknown> = {}) => ({
-  id: 'rem-1',
-  programId: 'prog-1',
-  filters: {},
-  subject: 'Subject',
-  body: 'Body',
-  scheduledAt: new Date(FUTURE),
-  status: 'scheduled',
-  dispatchedAt: null,
-  sentAt: null,
-  cancelledAt: null,
-  audienceCount: null,
-  confirmedCount: 2,
-  failureReason: null,
-  createdAt: new Date(),
-  updatedAt: new Date('2026-12-01T00:00:00Z'),
-  ...overrides,
-});
-
-function build(program: Record<string, unknown> = {}) {
-  const create = jest.fn().mockImplementation((data) => Promise.resolve(row(data)));
-  const findById = jest.fn().mockResolvedValue(row());
-  const cancelIfNotSending = jest.fn().mockResolvedValue(row({ status: 'cancelled', cancelledAt: new Date() }));
-  const updateIfEditable = jest.fn().mockImplementation((_id, data) => Promise.resolve(row(data)));
-  const findByProgram = jest.fn().mockResolvedValue({ rows: [], total: 0 });
-  const cancelQueued = jest.fn().mockResolvedValue(undefined);
-
-  const count = jest.fn().mockResolvedValue(2);
-  const preview = jest.fn().mockResolvedValue({
-    count: 2,
-    members: [{ participantName: 'Ada <b>Lovelace' }],
-    listLimit: 200,
-  });
-  const audience = { count, preview } as unknown as ParticipantEmailAudienceService;
-  const prisma = {
-    program: {
-      findFirst: jest.fn().mockResolvedValue({
-        id: 'prog-1',
-        name: 'CYS 2026',
-        fundingResultsAnnouncedAt: null,
-        brand: { websiteUrl: 'https://brand.test', landingUrl: null },
-        ...program,
-      }),
-    },
-    participantApplication: { findMany: jest.fn().mockResolvedValue([]) },
-  };
-
-  const service = new ParticipantReminderService(
-    prisma as unknown as PrismaService,
-    { create, findById, cancelIfNotSending, updateIfEditable, findByProgram } as unknown as ParticipantReminderRepository,
-    {
-      cancelQueued,
-      findByReminder: jest.fn().mockResolvedValue([]),
-      summariseByReminderIds: jest.fn().mockResolvedValue([]),
-    } as unknown as ParticipantReminderSendRepository,
-    audience,
-  );
-
-  return { service, create, findById, cancelIfNotSending, cancelQueued, updateIfEditable, findByProgram, count, preview, prisma };
-}
-
-const base = { filters: {}, subject: 'S', body: '<p>B</p>' };
+import { FUTURE, PAST, base, build, row } from './participant-reminder.service.test-kit';
 
 describe('ParticipantReminderService', () => {
   describe('create', () => {
@@ -349,25 +279,6 @@ describe('ParticipantReminderService', () => {
     });
   });
 
-  describe('get', () => {
-    it('resolves recipient names from personal_data, falling back to the address', async () => {
-      const { service, prisma } = build();
-      const sends = [
-        { participantId: 'p1', email: 'a@x.test', status: 'sent', providerMessageId: null, errorMessage: null, attemptCount: 1, sentAt: null },
-        { participantId: 'p2', email: 'b@x.test', status: 'sent', providerMessageId: null, errorMessage: null, attemptCount: 1, sentAt: null },
-      ];
-      (service as unknown as { sendRepo: { findByReminder: jest.Mock } }).sendRepo.findByReminder.mockResolvedValue(sends);
-      prisma.participantApplication.findMany.mockResolvedValue([
-        { participantId: 'p1', personalData: { full_name: 'Real Name' }, participant: { fullName: '' } },
-        { participantId: 'p2', personalData: null, participant: { fullName: '' } },
-      ]);
-
-      const detail = await service.get('prog-1', 'rem-1');
-
-      expect(detail.recipients.map((r) => r.participantName)).toEqual(['Real Name', 'b@x.test']);
-    });
-  });
-
   describe('list', () => {
     it('returns the pagination meta the admin dashboard reads', async () => {
       const { service, findByProgram } = build();
@@ -377,6 +288,23 @@ describe('ParticipantReminderService', () => {
 
       expect(result.meta).toEqual({ total: 47, page: 2, limit: 10, totalPages: 5 });
       expect(findByProgram).toHaveBeenCalledWith('prog-1', { page: 2, limit: 10, status: undefined, search: undefined });
+    });
+
+    it('names each author with one admin query for the whole page', async () => {
+      const { service, findByProgram, prisma } = build();
+      findByProgram.mockResolvedValue({
+        rows: [row({ id: 'r1' }), row({ id: 'r2' }), row({ id: 'r3', createdBy: 'gone-user' })],
+        total: 3,
+      });
+
+      const result = await service.list('prog-1', {});
+
+      expect(result.data.map((r) => r.createdBy)).toEqual([
+        { id: 'user-1', name: 'Ada Admin' },
+        { id: 'user-1', name: 'Ada Admin' },
+        null,
+      ]);
+      expect(prisma.admin.findMany).toHaveBeenCalledTimes(1);
     });
 
     it('defaults a malformed page to 1 and clamps limit to 100', async () => {

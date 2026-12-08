@@ -67,6 +67,9 @@ model ParticipantReminder {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
+  // Idempotency key from the composer session: a retried create (dropped response) returns this row.
+  clientRequestId String? @unique @map("client_request_id") @db.Uuid
+
   recipientSends ParticipantReminderSend[]
 
   @@index([programId, status])

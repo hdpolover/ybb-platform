@@ -116,10 +116,34 @@ export class ParticipantRemindersController {
   @RequiresProgramPermission(PARTICIPANT_EMAIL_READ_PERMISSIONS)
   @ApiBearerAuth()
   @ApiOperation({
-    summary: 'One reminder plus its per-recipient delivery log',
+    summary: 'One email with its send summary (the delivery log is paged at :id/recipients)',
   })
   async get(@Param('programId') programId: string, @Param('id') reminderId: string) {
     return this.reminderService.get(programId, reminderId);
+  }
+
+  @Get(':programId/reminders/:id/recipients')
+  @UseGuards(JwtAuthGuard, RolesGuard, AdminScopeGuard, AdminPermissionGuard)
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  @ScopedBy('program', 'programId')
+  @RequiresProgramPermission(PARTICIPANT_EMAIL_READ_PERMISSIONS)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'One page of an email\'s per-recipient delivery log, optionally filtered by send status' })
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number, description: 'Default 50, capped at 100' })
+  @ApiQuery({ name: 'status', required: false, type: String, description: 'queued | pending | sent | failed | cancelled' })
+  async getRecipients(
+    @Param('programId') programId: string,
+    @Param('id') reminderId: string,
+    @Query('page') pageRaw?: string,
+    @Query('limit') limitRaw?: string,
+    @Query('status') status?: string,
+  ) {
+    return this.reminderService.getRecipients(programId, reminderId, {
+      page: pageRaw !== undefined ? Number(pageRaw) : undefined,
+      limit: limitRaw !== undefined ? Number(limitRaw) : undefined,
+      status,
+    });
   }
 
   @Post(':programId/reminders')

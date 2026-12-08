@@ -217,11 +217,23 @@ export class ParticipantReminderSendRepository {
     });
   }
 
-  async findByReminder(reminderId: string) {
-    return this.prisma.participantReminderSend.findMany({
-      where: { reminderId },
-      orderBy: [{ status: 'asc' }, { email: 'asc' }],
-    });
+  /** One page of the delivery log; `status` narrows it. Never loads the whole log (up to 20k rows). */
+  async findPageByReminder(reminderId: string, params: { page: number; limit: number; status?: string }) {
+    const where: Prisma.ParticipantReminderSendWhereInput = {
+      reminderId,
+      ...(params.status ? { status: params.status } : {}),
+    };
+    const [total, rows] = await Promise.all([
+      this.prisma.participantReminderSend.count({ where }),
+      this.prisma.participantReminderSend.findMany({
+        where,
+        // id last: email is unique per reminder, but a stable total order keeps pages from overlapping.
+        orderBy: [{ status: 'asc' }, { email: 'asc' }, { id: 'asc' }],
+        skip: (params.page - 1) * params.limit,
+        take: params.limit,
+      }),
+    ]);
+    return { rows, total };
   }
 
   /** Summary counts for a list of reminders, in one grouped query. */

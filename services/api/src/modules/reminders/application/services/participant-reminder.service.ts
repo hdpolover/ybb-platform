@@ -1,5 +1,6 @@
 // src/modules/reminders/application/services/participant-reminder.service.ts
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { ApplicationFilters } from '@modules/applications/infrastructure/persistence/application-filters';
 import { readPersonalDataField } from '@modules/portal/application/services/loa-render-data.service';
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
@@ -13,6 +14,8 @@ import {
   REMINDER_EDITABLE_STATUSES,
   REMINDER_LIST_DEFAULT_LIMIT,
   REMINDER_LIST_MAX_LIMIT,
+  REMINDER_RECIPIENTS_DEFAULT_LIMIT,
+  REMINDER_SEND_STATUS_VALUES,
   REMINDER_STATUS_VALUES,
   ReminderStatus,
 } from '../../reminder.constants';
@@ -20,6 +23,7 @@ import {
   CreateParticipantReminderDto,
   ParticipantReminderDetailResponseDto,
   ParticipantReminderListResponseDto,
+  ParticipantReminderRecipientsPageDto,
   ParticipantReminderResponseDto,
   ParticipantReminderSendResponseDto,
   ParticipantReminderSendSummaryDto,
@@ -90,16 +94,7 @@ export class ParticipantReminderService {
   ): Promise<ParticipantReminderListResponseDto> {
     await this.loadProgram(programId);
 
-    // Number(garbageString) is NaN, and a malformed page/limit query param must
-    // fall back to the default rather than propagate NaN into Prisma's skip/take.
-    const page = Math.max(1, Number.isFinite(query.page) ? (query.page as number) : 1);
-    const limit = Math.min(
-      REMINDER_LIST_MAX_LIMIT,
-      Math.max(
-        1,
-        Number.isFinite(query.limit) ? (query.limit as number) : REMINDER_LIST_DEFAULT_LIMIT,
-      ),
-    );
+    const { page, limit } = clampPaging(query, REMINDER_LIST_DEFAULT_LIMIT);
     const status =
       query.status && REMINDER_STATUS_VALUES.includes(query.status) ? query.status : undefined;
     const search = query.search?.trim() || undefined;
@@ -111,9 +106,10 @@ export class ParticipantReminderService {
       search,
     });
     const summaries = await this.summariesFor(rows.map((reminder) => reminder.id));
+    const authors = await this.reminderRepo.findAuthorNames(rows.map((reminder) => reminder.createdBy));
 
     return {
-      data: rows.map((reminder) => toResponse(reminder, summaries.get(reminder.id) ?? EMPTY_SUMMARY)),
+      data: rows.map((reminder) => toResponse(reminder, summaries.get(reminder.id) ?? EMPTY_SUMMARY, authors)),
       meta: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
     };
   }
@@ -123,25 +119,31 @@ export class ParticipantReminderService {
     reminderId: string,
   ): Promise<ParticipantReminderDetailResponseDto> {
     const reminder = await this.assertReminderInProgram(programId, reminderId);
-    const sends = await this.sendRepo.findByReminder(reminderId);
-    const recipients = await this.attachParticipantNames(programId, sends);
-
-    const summary = sends.reduce<ParticipantReminderSendSummaryDto>(
-      (counts, send) => ({
-        ...counts,
-        total: counts.total + 1,
-        [send.status]: (counts[send.status as keyof ParticipantReminderSendSummaryDto] ?? 0) + 1,
-      }),
-      { ...EMPTY_SUMMARY },
-    );
+    const summary = (await this.summariesFor([reminderId])).get(reminderId) ?? EMPTY_SUMMARY;
 
     return {
-      ...toResponse(reminder, summary),
+      ...(await this.respond(reminder, summary)),
       // A reminder that has not dispatched has no log yet; one that dispatched
       // to an empty audience has none either, and audienceCount === 0 is what
       // distinguishes those two in the UI.
-      hasSendLog: sends.length > 0,
-      recipients,
+      hasSendLog: summary.total > 0,
+    };
+  }
+
+  /** One page of the delivery log, optionally narrowed to one send status. */
+  async getRecipients(
+    programId: string,
+    reminderId: string,
+    query: { page?: number; limit?: number; status?: string } = {},
+  ): Promise<ParticipantReminderRecipientsPageDto> {
+    await this.assertReminderInProgram(programId, reminderId);
+    const { page, limit } = clampPaging(query, REMINDER_RECIPIENTS_DEFAULT_LIMIT);
+    const status = query.status && REMINDER_SEND_STATUS_VALUES.includes(query.status) ? query.status : undefined;
+
+    const { rows, total } = await this.sendRepo.findPageByReminder(reminderId, { page, limit, status });
+    return {
+      items: await this.attachParticipantNames(programId, rows),
+      meta: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
     };
   }
 
@@ -151,18 +153,33 @@ export class ParticipantReminderService {
     adminUserId: string,
   ): Promise<ParticipantReminderResponseDto> {
     const program = await this.loadProgram(programId);
+    const key = dto.clientRequestId;
+    if (key) {
+      const prior = await this.reminderRepo.findByClientRequestId(key);
+      if (prior) return this.replayCreate(programId, prior);
+    }
     const schedule = await planScheduleChange(this.audience, program, null, dto.filters, true, dto);
 
-    const reminder = await this.reminderRepo.create({
-      programId,
-      filters: dto.filters,
-      subject: dto.subject,
-      body: sanitizeReminderBody(dto.body),
-      createdBy: adminUserId,
-      ...(schedule as Required<typeof schedule>),
-    });
+    let reminder;
+    try {
+      reminder = await this.reminderRepo.create({
+        programId,
+        filters: dto.filters,
+        subject: dto.subject,
+        body: sanitizeReminderBody(dto.body),
+        createdBy: adminUserId,
+        clientRequestId: key,
+        ...(schedule as Required<typeof schedule>),
+      });
+    } catch (error) {
+      // Lost the race to an identical retry: the key's unique index fired, so return the winner's row.
+      if (!key || !(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error;
+      const winner = await this.reminderRepo.findByClientRequestId(key);
+      if (!winner) throw error;
+      return this.replayCreate(programId, winner);
+    }
 
-    return toResponse(reminder, EMPTY_SUMMARY);
+    return this.respond(reminder, EMPTY_SUMMARY);
   }
 
   async update(
@@ -201,7 +218,7 @@ export class ParticipantReminderService {
     }
 
     const summaries = await this.summariesFor([reminderId]);
-    return toResponse(updated, summaries.get(reminderId) ?? EMPTY_SUMMARY);
+    return this.respond(updated, summaries.get(reminderId) ?? EMPTY_SUMMARY);
   }
 
   async cancel(
@@ -218,10 +235,23 @@ export class ParticipantReminderService {
     await this.sendRepo.cancelQueued(reminderId);
 
     const summaries = await this.summariesFor([reminderId]);
-    return toResponse(cancelled, summaries.get(reminderId) ?? EMPTY_SUMMARY);
+    return this.respond(cancelled, summaries.get(reminderId) ?? EMPTY_SUMMARY);
   }
 
   // ── Internals ─────────────────────────────────────────────────────────────
+
+  private async respond(reminder: ReminderRow, summary: ParticipantReminderSendSummaryDto) {
+    return toResponse(reminder, summary, await this.reminderRepo.findAuthorNames([reminder.createdBy]));
+  }
+
+  /** The key already saved an email: same program returns it as-is; another program's key is a client bug, not ours to reveal. */
+  private async replayCreate(programId: string, existing: ReminderRow) {
+    if (existing.programId !== programId) {
+      throw new ConflictException('This request id was already used for another program.');
+    }
+    const summaries = await this.summariesFor([existing.id]);
+    return this.respond(existing, summaries.get(existing.id) ?? EMPTY_SUMMARY);
+  }
 
   private assertEditable(reminder: ReminderRow): void {
     if (!REMINDER_EDITABLE_STATUSES.includes(reminder.status as ReminderStatus)) {
@@ -319,4 +349,15 @@ export class ParticipantReminderService {
       sentAt: send.sentAt,
     }));
   }
+}
+
+// Number(garbageString) is NaN, and a malformed page/limit query param must
+// fall back to the default rather than propagate NaN into Prisma's skip/take.
+function clampPaging(query: { page?: number; limit?: number }, defaultLimit: number) {
+  const page = Math.max(1, Number.isFinite(query.page) ? (query.page as number) : 1);
+  const limit = Math.min(
+    REMINDER_LIST_MAX_LIMIT,
+    Math.max(1, Number.isFinite(query.limit) ? (query.limit as number) : defaultLimit),
+  );
+  return { page, limit };
 }
