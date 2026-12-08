@@ -1439,6 +1439,9 @@ export class EventsController {
         // TTL is the idempotency default (24h), refreshed when the send is
         // recorded: a 20k drip (~100 min) is well inside it.
         // ponytail: a payload without reminderId (old API) keys on the message.
+        // ponytail: keys written before this keying (per-message) are not read, so deploy
+        // only while no participant email is `sending`; and a processing marker left by a
+        // failed Redis delete blocks that person for 24h (row stays pending) until it expires.
         const recipientKeyPrefix = reminderId
           ? `notification:idempotency:participant-reminder:${reminderId}`
           : dedupeKey;
