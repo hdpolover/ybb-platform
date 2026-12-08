@@ -384,6 +384,17 @@ describe('EmailService transport routing (SES SMTP primary, Resend fallback)', (
     expect(resendSend).not.toHaveBeenCalled();
   });
 
+  it('logs the subject length, never the rendered subject (it can carry a participant name)', async () => {
+    const { service } = build({ smtp: true, resend: false });
+    const log = jest.spyOn((service as any).logger, 'log').mockImplementation();
+
+    await service.sendRawEmail('a@x.com', 'Hello Ada Lovelace', '<p>h</p>');
+
+    const line = log.mock.calls.map(([m]) => String(m)).join('\n');
+    expect(line).toContain('subjectLength=18');
+    expect(line).not.toContain('Ada');
+  });
+
   it('falls back to Resend when SMTP fails', async () => {
     const { service, sendMail, resendSend } = build({ smtp: true, resend: true });
     sendMail.mockRejectedValue(new Error('Throttling: Maximum sending rate exceeded'));

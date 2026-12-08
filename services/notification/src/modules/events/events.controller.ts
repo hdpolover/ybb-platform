@@ -1416,6 +1416,8 @@ export class EventsController {
           ? {
               name: getString(rawBrand, 'name'),
               websiteUrl: getString(rawBrand, 'websiteUrl') ?? null,
+              primaryColor: getString(rawBrand, 'primaryColor') ?? null,
+              logoUrl: getString(rawBrand, 'logoUrl') ?? null,
             }
           : undefined;
         const brandId = getString(payload, 'brandId');

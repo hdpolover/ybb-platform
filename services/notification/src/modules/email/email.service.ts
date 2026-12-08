@@ -446,7 +446,7 @@ export class EmailService {
   ) {
     const replyTo = options?.replyTo;
     this.logger.log(
-      `[sendRawEmail] Attempting email delivery to=${maskEmail(to)}, subject="${subject}"`,
+      `[sendRawEmail] Attempting email delivery to=${maskEmail(to)}, subjectLength=${subject.length}`,
     );
 
     if (this.transporter) {
@@ -470,7 +470,7 @@ export class EmailService {
     await this.createTransporter();
     if (!this.transporter) {
       this.logger.warn(
-        `Email not sent (no transporter): ${subject} to ${maskEmail(to)}`,
+        `Email not sent (no transporter): subjectLength=${subject.length} to ${maskEmail(to)}`,
       );
       return;
     }

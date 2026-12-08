@@ -1450,6 +1450,23 @@ describe('EventsController.handleParticipantReminderDispatch', () => {
     );
   });
 
+  it('keeps the brand colour and logo from the payload for the layout', async () => {
+    await controller.handleParticipantReminderDispatch(
+      {
+        ...payload,
+        brand: { ...payload.brand, primaryColor: '#123456', logoUrl: 'https://cys.example.com/logo.png' },
+      },
+      makeContext(),
+    );
+
+    expect(sendParticipantReminderEmail.mock.calls[0][1].brand).toEqual({
+      name: 'CYS',
+      websiteUrl: 'https://cys.example.com',
+      primaryColor: '#123456',
+      logoUrl: 'https://cys.example.com/logo.png',
+    });
+  });
+
   it('treats an old payload as text with fallback allowed', async () => {
     await controller.handleParticipantReminderDispatch(payload, makeContext());
 
