@@ -4,7 +4,6 @@ import { IQueryHandler, QueryHandler } from '@nestjs/cqrs';
 import { StreamableFile } from '@nestjs/common';
 import { PassThrough } from 'stream';
 import * as ExcelJS from 'exceljs';
-import { toScoreStatusWhere } from '@core/entities/participant-application.entity';
 import { ExportApplicationsQuery } from '../export-applications.query';
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
 import type { Column } from 'exceljs';
@@ -13,8 +12,7 @@ import { resolveApplicationBirthdate } from '@shared/utils/birthdate-resolution'
 import { isRenderableEssayQuestion, coalesceStr } from '../../helpers/application-coalesce.helpers';
 import { resolveCountryName } from '@shared/utils/country-groups';
 import { ACTIVE_PARTICIPANT_WHERE } from '@shared/utils/active-participant.filter';
-import { buildWibDateRangeFilter } from '@shared/utils/wib-time';
-import { buildApplicationSearchFilter } from '../../../infrastructure/persistence/application-search.filter';
+import { buildApplicationWhere } from '../../../infrastructure/persistence/application-filters';
 
 type ApplicationExportPayload = Prisma.ParticipantApplicationGetPayload<{
     select: {
@@ -310,10 +308,8 @@ export class ExportApplicationsHandler implements IQueryHandler<ExportApplicatio
 
     /**
      * Builds the participantApplication where-clause from the query's
-     * filters. Country/registrationPaymentStatus/programPaymentStatus mirror
-     * ApplicationRepository.findByBrand's filter logic exactly (audit M116),
-     * so an export always matches what the admin list view would show for
-     * the same filters.
+     * filters. The filter clauses come from buildApplicationWhere, shared with
+     * the admin list view (audit M116), so an export always matches it.
      */
     private buildWhere(query: ExportApplicationsQuery): Prisma.ParticipantApplicationWhereInput {
         const where: Prisma.ParticipantApplicationWhereInput = {
@@ -328,32 +324,7 @@ export class ExportApplicationsHandler implements IQueryHandler<ExportApplicatio
         if (query.brandId) where.program = { brand: { id: query.brandId } };
         if (query.programIds) where.programId = { in: query.programIds };
         if (query.programId) where.programId = query.programId;
-        if (query.status) where.status = query.status;
-        if (query.category) where.applicationCategory = query.category;
-        if (query.scoreStatus) where.scoreStatus = toScoreStatusWhere(query.scoreStatus);
-        if (query.search) {
-            where.OR = buildApplicationSearchFilter(query.search);
-        }
-        if (query.country) {
-            const andConditions = Array.isArray(where.AND)
-                ? where.AND
-                : where.AND
-                    ? [where.AND]
-                    : [];
-            where.AND = [
-                ...andConditions,
-                {
-                    OR: [
-                        { participant: { originCountry: { contains: query.country, mode: 'insensitive' } } },
-                        { participant: { nationality: { contains: query.country, mode: 'insensitive' } } },
-                    ],
-                },
-            ];
-        }
-        if (query.registrationPaymentStatus) where.registrationPaymentStatus = query.registrationPaymentStatus;
-        if (query.programPaymentStatus) where.programPaymentStatus = query.programPaymentStatus;
-        const createdAt = buildWibDateRangeFilter(query.startDate, query.endDate);
-        if (createdAt) where.createdAt = createdAt;
+        Object.assign(where, buildApplicationWhere(query));
 
         return where;
     }

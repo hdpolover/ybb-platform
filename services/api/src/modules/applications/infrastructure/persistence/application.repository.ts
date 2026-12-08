@@ -4,19 +4,12 @@ import {
   ParticipantApplication,
   ApplicationStatus,
   ApplicationUpdateField,
-  ScoreStatusFilter,
-  toScoreStatusWhere,
 } from '@core/entities/participant-application.entity';
 import { PrismaService } from '@shared/infrastructure/prisma/prisma.service';
 import { PrismaReadService } from '@shared/infrastructure/prisma/prisma-read.service';
 import { ApplicationMapper } from '../mappers/application.mapper';
-import {
-  ApplicationCategory as PrismaApplicationCategory,
-  PaymentStatus,
-  Prisma,
-} from '@prisma/client';
-import { buildWibDateRangeFilter } from '@shared/utils/wib-time';
-import { buildApplicationSearchFilter } from './application-search.filter';
+import { Prisma } from '@prisma/client';
+import { ApplicationFilters, buildApplicationWhere } from './application-filters';
 
 /**
  * Application Repository
@@ -124,14 +117,7 @@ export class ApplicationRepository implements IApplicationRepository {
 
   async findByProgram(
     programId: string,
-    filters?: {
-      status?: ApplicationStatus;
-      category?: string;
-      search?: string;
-      country?: string;
-      registrationPaymentStatus?: PaymentStatus;
-      programPaymentStatus?: PaymentStatus;
-      scoreStatus?: ScoreStatusFilter;
+    filters?: ApplicationFilters & {
       sortBy?:
         | 'updatedAt'
         | 'createdAt'
@@ -144,59 +130,15 @@ export class ApplicationRepository implements IApplicationRepository {
         | 'scoreTotal'
         | 'scoreStatus';
       sortOrder?: 'asc' | 'desc';
-      startDate?: string;
-      endDate?: string;
       limit?: number;
       offset?: number;
     },
   ): Promise<{ applications: ParticipantApplication[]; total: number }> {
-    const where: Prisma.ParticipantApplicationWhereInput = { programId, deletedAt: null };
-
-    if (filters?.status) {
-      where.status = filters.status;
-    }
-
-    if (filters?.category) {
-      where.applicationCategory = filters.category as PrismaApplicationCategory;
-    }
-
-    if (filters?.search) {
-      where.OR = buildApplicationSearchFilter(filters.search);
-    }
-
-    if (filters?.country) {
-      const andConditions = Array.isArray(where.AND)
-        ? where.AND
-        : where.AND
-          ? [where.AND]
-          : [];
-      where.AND = [
-        ...andConditions,
-        {
-          OR: [
-            { participant: { originCountry: { contains: filters.country, mode: 'insensitive' } } },
-            { participant: { nationality: { contains: filters.country, mode: 'insensitive' } } },
-          ],
-        },
-      ];
-    }
-
-    if (filters?.registrationPaymentStatus) {
-      where.registrationPaymentStatus = filters.registrationPaymentStatus;
-    }
-
-    if (filters?.programPaymentStatus) {
-      where.programPaymentStatus = filters.programPaymentStatus;
-    }
-
-    if (filters?.scoreStatus) {
-      where.scoreStatus = toScoreStatusWhere(filters.scoreStatus);
-    }
-
-    const createdAt = buildWibDateRangeFilter(filters?.startDate, filters?.endDate);
-    if (createdAt) {
-      where.createdAt = createdAt;
-    }
+    const where: Prisma.ParticipantApplicationWhereInput = {
+      ...buildApplicationWhere(filters ?? {}),
+      programId,
+      deletedAt: null,
+    };
 
     const [applications, total] = await Promise.all([
       this.readClient.participantApplication.findMany({
@@ -216,15 +158,8 @@ export class ApplicationRepository implements IApplicationRepository {
 
   async findByBrand(
     brandId: string,
-    filters?: {
+    filters?: ApplicationFilters & {
       programId?: string;
-      status?: ApplicationStatus;
-      category?: string;
-      search?: string;
-      country?: string;
-      registrationPaymentStatus?: PaymentStatus;
-      programPaymentStatus?: PaymentStatus;
-      scoreStatus?: ScoreStatusFilter;
       sortBy?:
         | 'updatedAt'
         | 'createdAt'
@@ -237,13 +172,12 @@ export class ApplicationRepository implements IApplicationRepository {
         | 'scoreTotal'
         | 'scoreStatus';
       sortOrder?: 'asc' | 'desc';
-      startDate?: string;
-      endDate?: string;
       limit?: number;
       offset?: number;
     },
   ): Promise<{ applications: ParticipantApplication[]; total: number }> {
     const where: Prisma.ParticipantApplicationWhereInput = {
+      ...buildApplicationWhere(filters ?? {}),
       deletedAt: null,
       program: {
         brand: {
@@ -256,51 +190,6 @@ export class ApplicationRepository implements IApplicationRepository {
       where.programId = filters.programId;
     }
 
-    if (filters?.status) {
-      where.status = filters.status;
-    }
-
-    if (filters?.category) {
-      where.applicationCategory = filters.category as PrismaApplicationCategory;
-    }
-
-    if (filters?.search) {
-      where.OR = buildApplicationSearchFilter(filters.search);
-    }
-
-    if (filters?.country) {
-      const andConditions = Array.isArray(where.AND)
-        ? where.AND
-        : where.AND
-          ? [where.AND]
-          : [];
-      where.AND = [
-        ...andConditions,
-        {
-          OR: [
-            { participant: { originCountry: { contains: filters.country, mode: 'insensitive' } } },
-            { participant: { nationality: { contains: filters.country, mode: 'insensitive' } } },
-          ],
-        },
-      ];
-    }
-
-    if (filters?.registrationPaymentStatus) {
-      where.registrationPaymentStatus = filters.registrationPaymentStatus;
-    }
-
-    if (filters?.programPaymentStatus) {
-      where.programPaymentStatus = filters.programPaymentStatus;
-    }
-
-    if (filters?.scoreStatus) {
-      where.scoreStatus = toScoreStatusWhere(filters.scoreStatus);
-    }
-
-    const createdAt = buildWibDateRangeFilter(filters?.startDate, filters?.endDate);
-    if (createdAt) {
-      where.createdAt = createdAt;
-    }
 
     const [applications, total] = await Promise.all([
       this.readClient.participantApplication.findMany({
