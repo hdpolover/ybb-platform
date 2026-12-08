@@ -5,6 +5,8 @@ import {
   ADMIN_PERMISSION_KEY,
   AdminPermissionGuard,
   RequiresProgramPermissionMetadata,
+  CONTACTS_MANAGE_PERMISSIONS,
+  assertAdminPermission,
   assertBrandPermission,
   assertProgramPermission,
   programIdsWithPermission,
@@ -245,5 +247,40 @@ describe('programIdsWithPermission', () => {
 
   it('returns nothing when no grant carries the permission', async () => {
     await expect(run(admin({ adminPrograms: [{ programId: 'program-1', permissions: ['review:write'] }] }))).resolves.toEqual([]);
+  });
+});
+
+describe('assertAdminPermission', () => {
+  const run = (adminRow: unknown) =>
+    assertAdminPermission(buildPrisma(adminRow) as never, USER, CONTACTS_MANAGE_PERMISSIONS);
+
+  it('passes for a role that holds contacts:manage', async () => {
+    await expect(run(admin({ role: { name: 'Outreach', permissions: ['contacts:manage'] } }))).resolves.toBeUndefined();
+  });
+
+  it('passes for a custom permission', async () => {
+    await expect(run(admin({ customPermissions: ['contacts:manage'] }))).resolves.toBeUndefined();
+  });
+
+  it('passes for the platform tier', async () => {
+    await expect(run(admin({ accessLevel: 10 }))).resolves.toBeUndefined();
+  });
+
+  it('rejects a per-program grant: the permission is global', async () => {
+    const row = admin({ adminPrograms: [{ programId: PROGRAM_ID, permissions: ['contacts:manage'] }] });
+    await expect(run(row)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('rejects a role with other permissions only', async () => {
+    await expect(run(admin({ role: { name: 'Editor', permissions: ['participants:write'] } }))).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+  });
+
+  it('rejects an unknown admin and a principal with no admin profile', async () => {
+    await expect(run(null)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      assertAdminPermission(buildPrisma(admin()) as never, { ...USER, adminId: undefined }, CONTACTS_MANAGE_PERMISSIONS),
+    ).rejects.toBeInstanceOf(ForbiddenException);
   });
 });

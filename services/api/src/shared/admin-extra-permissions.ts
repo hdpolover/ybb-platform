@@ -49,6 +49,7 @@ export const EXTRA_PERMISSION_KEYS: readonly string[] = [
   'partnerships:write',
   'payments:read',
   'payments:write',
+  'contacts:manage',
 ];
 
 const clean = (permission: string) => permission.trim().toLowerCase();

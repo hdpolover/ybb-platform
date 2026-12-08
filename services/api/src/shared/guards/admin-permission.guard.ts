@@ -96,6 +96,29 @@ export async function assertBrandPermission(
   assertHoldsAny(admin, (grant) => programsInBrand.has(grant.programId), anyOf);
 }
 
+/** Global permission for the partner/campus contacts list (admin dashboard "Contacts"). */
+export const CONTACTS_MANAGE_PERMISSIONS = ['contacts:manage'] as const;
+
+/**
+ * Program-less twin of assertProgramPermission, for global features. Counted:
+ * role permissions and the admin's custom permissions only. No per-program
+ * grant ever counts, so assigning a program can never open a global feature.
+ */
+export async function assertAdminPermission(
+  prisma: PrismaReadService,
+  user: Pick<CurrentUserData, 'adminId'> | undefined,
+  anyOf: readonly string[],
+): Promise<void> {
+  if (!user?.adminId) {
+    throw new ForbiddenException(FORBIDDEN_MESSAGE);
+  }
+
+  const admin = await loadNonPlatformAdmin(prisma, user.adminId);
+  if (!admin) return;
+
+  assertHoldsAny(admin, () => false, anyOf);
+}
+
 type PermissionAdmin = NonNullable<Awaited<ReturnType<typeof findPermissionAdmin>>>;
 
 function findPermissionAdmin(prisma: PrismaReadService, adminId: string) {
