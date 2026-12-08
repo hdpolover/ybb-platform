@@ -53,7 +53,15 @@ describe('PartnerContactsService.add', () => {
         expect(res.results).toEqual([{ email: 'dean@uni.edu', outcome: 'added' }]);
         const input = listmonk.createSubscriber.mock.calls[0][0];
         expect(input).toMatchObject({ email: 'dean@uni.edu', listIds: [LIST] });
-        expect(input.attribs.partner).toMatchObject({ institution: 'Uni', addedBy: ADDED_BY, source: 'dashboard' });
+        expect(input.attribs.partner).toMatchObject({ name: 'Dean', institution: 'Uni', addedBy: ADDED_BY, source: 'dashboard' });
+    });
+
+    it('create without a name never sends an empty Listmonk name (email local part) and stores no partner name', async () => {
+        const { service, listmonk } = build();
+        await add(service, { email: 'dean@uni.edu', name: '   ' });
+        const input = listmonk.createSubscriber.mock.calls[0][0];
+        expect(input.name).toBe('dean');
+        expect(input.attribs.partner).not.toHaveProperty('name');
     });
 
     it('skips invalid and typo-domain rows without calling Listmonk', async () => {
@@ -71,43 +79,53 @@ describe('PartnerContactsService.add', () => {
         expect(res.counts).toEqual({ added: 1, updated: 0, skipped: 1, failed: 0 });
     });
 
-    it('never writes a blocklisted address', async () => {
+    const expectNoWrites = (listmonk: ReturnType<typeof build>['listmonk']) => {
+        for (const fn of [listmonk.createSubscriber, listmonk.addSubscribersToList, listmonk.getSubscriber, listmonk.updateSubscriber]) {
+            expect(fn).not.toHaveBeenCalled();
+        }
+    };
+
+    it.each([
+        ['not on the partner list', [member(OTHER_LIST)]],
+        ['on the partner list', [member(LIST)]],
+    ])('never writes a blocklisted address (%s)', async (_label, lists) => {
         const { service, listmonk } = build();
-        listmonk.findSubscriberByEmail.mockResolvedValue(sub({ status: 'blocklisted', lists: [member(LIST)] }));
+        listmonk.findSubscriberByEmail.mockResolvedValue(sub({ status: 'blocklisted', lists }));
         const res = await add(service, { email: 'dean@uni.edu' });
         expect(res.results[0]).toEqual({ email: 'dean@uni.edu', outcome: 'skipped', reason: 'blocked' });
-        expect(listmonk.addSubscribersToList).not.toHaveBeenCalled();
-        expect(listmonk.createSubscriber).not.toHaveBeenCalled();
-        expect(listmonk.updateSubscriber).not.toHaveBeenCalled();
+        expectNoWrites(listmonk);
     });
 
     it.each([
-        ['the partner list', LIST],
-        ['another list', OTHER_LIST],
-    ])('skips previously_unsubscribed from %s and never writes', async (_label, listId) => {
+        ['unsubscribed from the partner list', [member(LIST, 'unsubscribed')]],
+        ['unsubscribed from another list only (not on the partner list)', [member(OTHER_LIST, 'unsubscribed')]],
+        ['on the partner list but unsubscribed from another', [member(LIST), member(OTHER_LIST, 'unsubscribed')]],
+    ])('skips previously_unsubscribed: %s, and never writes', async (_label, lists) => {
         const { service, listmonk } = build();
-        listmonk.findSubscriberByEmail.mockResolvedValue(sub({ lists: [member(LIST), member(listId, 'unsubscribed')] }));
+        listmonk.findSubscriberByEmail.mockResolvedValue(sub({ lists }));
         const res = await add(service, { email: 'dean@uni.edu' });
         expect(res.results[0]).toEqual({ email: 'dean@uni.edu', outcome: 'skipped', reason: 'previously_unsubscribed' });
-        expect(listmonk.addSubscribersToList).not.toHaveBeenCalled();
-        expect(listmonk.updateSubscriber).not.toHaveBeenCalled();
+        expectNoWrites(listmonk);
     });
 
-    it('updates an existing partner contact: keeps stored values, addedBy and other attribs', async () => {
+    it('updates an existing partner contact stored-wins: keeps stored values and addedBy, fills only missing fields', async () => {
         const { service, listmonk } = build();
-        const existing = sub({
-            name: 'Old Name',
-            lists: [member(LIST)],
-            attribs: { city: 'Jakarta', partner: { institution: 'Old Uni', type: 'campus', addedBy: { id: 'a-0', name: 'First' }, addedAt: '2026-01-02T00:00:00Z' } },
-        });
-        listmonk.findSubscriberByEmail.mockResolvedValue(existing);
-        const res = await add(service, { email: 'dean@uni.edu', name: 'New Name', institution: '' });
+        const stored = { institution: 'Old Uni', type: 'campus', addedBy: { id: 'a-0', name: 'First' }, addedAt: '2026-01-02T00:00:00Z' };
+        listmonk.findSubscriberByEmail.mockResolvedValue(sub({ name: 'Old Name', lists: [member(LIST)], attribs: { city: 'Jakarta', partner: stored } }));
+        const res = await add(service, { email: 'dean@uni.edu', name: 'New Name', institution: 'New Uni' });
         expect(res.results[0].outcome).toBe('updated');
         expect(listmonk.addSubscribersToList).not.toHaveBeenCalled();
         const [, changes] = listmonk.updateSubscriber.mock.calls[0];
-        expect(changes.name).toBeUndefined(); // stored name wins
-        expect(changes.attribs.partner).toEqual(existing.attribs.partner); // blank institution does not overwrite
+        expect(changes.name).toBeUndefined(); // Listmonk name only set when blank
+        expect(changes.attribs.partner).toEqual({ ...stored, name: 'New Name' }); // institution stays Old Uni; name was missing so filled
         expect(changes.attribs).not.toHaveProperty('city'); // other keys are merged by the client, not touched here
+    });
+
+    it('sets addedBy/addedAt/source on the add path when the stored record has no addedAt', async () => {
+        const { service, listmonk } = build();
+        listmonk.findSubscriberByEmail.mockResolvedValue(sub({ lists: [member(LIST)], attribs: { partner: { institution: 'Old Uni' } } }));
+        await add(service, { email: 'dean@uni.edu' });
+        expect(listmonk.updateSubscriber.mock.calls[0][1].attribs.partner).toMatchObject({ institution: 'Old Uni', addedBy: ADDED_BY, source: 'dashboard', addedAt: expect.any(String) });
     });
 
     it('adds an existing subscriber from another list: add, re-read, then PUT the fresh subscriber', async () => {
@@ -123,7 +141,7 @@ describe('PartnerContactsService.add', () => {
         const [passed, changes] = listmonk.updateSubscriber.mock.calls[0];
         expect(passed).toBe(fresh);
         expect(changes.name).toBe('Dean');
-        expect(changes.attribs.partner).toMatchObject({ institution: 'Uni', addedBy: ADDED_BY, source: 'dashboard' });
+        expect(changes.attribs.partner).toMatchObject({ name: 'Dean', institution: 'Uni', addedBy: ADDED_BY, source: 'dashboard' });
     });
 
     it('turns a thrown row into failed while the rest succeed, without logging the address', async () => {
@@ -163,8 +181,8 @@ describe('PartnerContactsService.add', () => {
 
 describe('PartnerContactsService.list', () => {
     const rows = [
-        sub({ id: 1, email: 'a@uni.edu', name: 'Alice', lists: [member(LIST)], created_at: '2026-01-01T00:00:00Z', attribs: { partner: { institution: 'Gadjah Mada', type: 'campus', country: 'ID', addedAt: '2026-03-01T00:00:00Z' } } }),
-        sub({ id: 2, email: 'b@news.org', name: 'Bob', lists: [member(LIST, 'unsubscribed')], created_at: '2026-04-01T00:00:00Z', attribs: { partner: { type: 'media', country: 'MY' } } }),
+        sub({ id: 1, email: 'a@uni.edu', name: 'Listmonk Alice', lists: [member(LIST)], created_at: '2026-01-01T00:00:00Z', attribs: { partner: { name: 'Alice', institution: 'Gadjah Mada', type: 'campus', country: 'ID', addedAt: '2026-03-01T00:00:00Z' } } }),
+        sub({ id: 2, email: 'b@news.org', name: 'Bob', lists: [member(LIST, 'unsubscribed')], created_at: '2026-04-01T00:00:00Z', attribs: { partner: { name: 'Bob', type: 'media', country: 'MY' } } }),
         sub({ id: 3, email: 'c@x.org', name: 'Cy', status: 'blocklisted', lists: [member(LIST)], created_at: '2026-02-01T00:00:00Z', attribs: {} }),
     ];
     const run = async (query: object) => {
@@ -178,6 +196,13 @@ describe('PartnerContactsService.list', () => {
         expect(res.contacts.map((c) => [c.id, c.status])).toEqual([[2, 'unsubscribed'], [1, 'subscribed'], [3, 'blocked']]);
         expect(res.contacts[1]).toMatchObject({ institution: 'Gadjah Mada', type: 'campus', country: 'ID', addedBy: null, addedAt: '2026-03-01T00:00:00Z' });
         expect(res.total).toBe(3);
+    });
+
+    it('shows the staff-entered partner name, never the Listmonk subscriber name', async () => {
+        const { service, listmonk } = build();
+        listmonk.listSubscribers.mockResolvedValue([sub({ name: 'Real Participant', lists: [member(LIST)] })]);
+        expect((await service.list({ page: 1, pageSize: 50 })).contacts[0].name).toBe('');
+        expect((await service.list({ page: 1, pageSize: 50, search: 'real participant' })).total).toBe(0);
     });
 
     it.each([
@@ -213,16 +238,26 @@ describe('PartnerContactsService.update / remove', () => {
         expect(listmonk.unsubscribeFromList).not.toHaveBeenCalled();
     });
 
-    it('edit passes the freshly read subscriber, keeps addedBy, and audits field names only', async () => {
+    it('edit is input-wins, passes the freshly read subscriber, keeps addedBy, audits only really changed fields', async () => {
         const { service, listmonk, auditLog } = build();
         listmonk.getSubscriber.mockResolvedValue(onList);
-        const dto = await service.update(11, { institution: 'New Uni', type: 'partner' }, ACTOR);
+        const dto = await service.update(11, { name: '   ', institution: 'New Uni', type: 'partner', country: 'ID' }, ACTOR);
         const [passed, changes] = listmonk.updateSubscriber.mock.calls[0];
         expect(passed).toBe(onList);
-        expect(changes.attribs.partner).toEqual({ institution: 'New Uni', type: 'partner', addedBy: ADDED_BY, addedAt: '2026-01-02T00:00:00Z' });
+        expect(changes.name).toBeUndefined(); // blank is not a change
+        expect(changes.attribs.partner).toEqual({ institution: 'New Uni', type: 'partner', country: 'ID', addedBy: ADDED_BY, addedAt: '2026-01-02T00:00:00Z' });
         expect(dto).toMatchObject({ id: 11, institution: 'New Uni', status: 'subscribed' });
-        expect(auditLog.log).toHaveBeenCalledWith(expect.objectContaining({ action: ChangeType.update, entityId: '11', changedFields: ['institution', 'type'] }));
+        expect(auditLog.log).toHaveBeenCalledWith(expect.objectContaining({ action: ChangeType.update, entityId: '11', changedFields: ['institution', 'type', 'country'] }));
         expect(JSON.stringify(auditLog.log.mock.calls)).not.toContain('@');
+    });
+
+    it('edit does not list an unchanged value as changed, and stores the name in partner.name', async () => {
+        const { service, listmonk, auditLog } = build();
+        listmonk.getSubscriber.mockResolvedValue(onList);
+        const dto = await service.update(11, { name: ' Dr Dean ', institution: 'Uni' }, ACTOR);
+        expect(listmonk.updateSubscriber.mock.calls[0][1].attribs.partner).toMatchObject({ name: 'Dr Dean', institution: 'Uni' });
+        expect(dto.name).toBe('Dr Dean');
+        expect(auditLog.log).toHaveBeenCalledWith(expect.objectContaining({ changedFields: ['name'] }));
     });
 
     it('remove unsubscribes from the partner list only', async () => {

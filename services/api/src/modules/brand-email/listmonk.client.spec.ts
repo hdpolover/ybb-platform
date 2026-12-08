@@ -151,12 +151,13 @@ describe('ListmonkClient', () => {
             expect(call().body).toEqual({ email: 'a@x.org', name: 'A', status: 'enabled', lists: [3], preconfirm_subscriptions: true, attribs: { partner: {} } });
         });
 
-        it('updateSubscriber keeps email, status and ALL list ids (incl. unsubscribed) and other attribs', async () => {
+        it('updateSubscriber keeps email, ALL list ids (incl. unsubscribed) and other attribs', async () => {
             fetchMock.mockReturnValueOnce(ok({ data: sub() }));
             await makeClient().updateSubscriber(sub() as never, { name: 'B', attribs: { partner: { institution: 'Y' } } });
             expect(call().url).toBe('https://lists.example.com/api/subscribers/11');
             expect(call().init.method).toBe('PUT');
-            expect(call().body).toEqual({ email: 'a@x.org', name: 'B', status: 'enabled', lists: [3, 4], attribs: { partner: { institution: 'Y' }, other: 1 } });
+            // status '' makes Listmonk keep the current status, so a blocklist landing after our read is not reverted.
+            expect(call().body).toEqual({ email: 'a@x.org', name: 'B', status: '', lists: [3, 4], attribs: { partner: { institution: 'Y' }, other: 1 } });
         });
 
         it('add and unsubscribe hit the bulk list endpoint', async () => {

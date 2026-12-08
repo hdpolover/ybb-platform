@@ -25,6 +25,7 @@ const ADD_CONCURRENCY = 8;
 const AUDIT_ENTITY = 'partner_contact';
 
 interface PartnerAttribs {
+    name?: string;
     institution?: string;
     type?: ContactType;
     country?: string;
@@ -33,15 +34,26 @@ interface PartnerAttribs {
     source?: string;
 }
 
-type PartnerFields = Pick<PartnerContactFieldsDto, 'institution' | 'type' | 'country'>;
+const FIELDS = ['name', 'institution', 'type', 'country'] as const;
+type PartnerField = (typeof FIELDS)[number];
 
 const storedPartner = (sub: ListmonkSubscriber): PartnerAttribs => (sub.attribs?.partner ?? {}) as PartnerAttribs;
 
-/** Stored values stay; only the fields the input provides are written. */
-function mergePartner(stored: PartnerAttribs, input: PartnerFields): PartnerAttribs {
-    const provided = Object.fromEntries(Object.entries({ institution: input.institution, type: input.type, country: input.country }).filter(([, v]) => v !== undefined));
-    return { ...stored, ...provided };
+/** Provided fields only; a blank string counts as not provided (a blank spreadsheet cell, a cleared input). */
+function provided(input: PartnerContactFieldsDto): Partial<Record<PartnerField, string>> {
+    const out: Partial<Record<PartnerField, string>> = {};
+    for (const f of FIELDS) {
+        const v = typeof input[f] === 'string' ? input[f]!.trim() : undefined;
+        if (v) out[f] = v;
+    }
+    return out;
 }
+
+/** Add path: stored wins, the input only fills fields that are missing or blank in storage. */
+const fillMissing = (stored: PartnerAttribs, input: PartnerContactFieldsDto): PartnerAttribs => {
+    const fill = Object.fromEntries(Object.entries(provided(input)).filter(([f]) => !stored[f as PartnerField]?.trim()));
+    return { ...stored, ...fill };
+};
 
 @Injectable()
 export class PartnerContactsService {
@@ -104,11 +116,13 @@ export class PartnerContactsService {
         return this.guarded(async () => {
             const listId = await this.partnerListId();
             const sub = await this.requirePartner(id, listId);
+            const stored = storedPartner(sub);
+            const next = provided(dto);
+            const changedFields = FIELDS.filter((f) => next[f] !== undefined && next[f] !== stored[f]);
             const updated = await this.listmonk.updateSubscriber(sub, {
-                name: dto.name?.trim() || undefined,
-                attribs: { partner: mergePartner(storedPartner(sub), dto) },
+                name: sub.name?.trim() ? undefined : next.name, // Listmonk name only set when blank
+                attribs: { partner: { ...stored, ...next } },
             });
-            const changedFields = (['name', 'institution', 'type', 'country'] as const).filter((f) => dto[f] !== undefined);
             await this.audit(actor, { entityId: String(id), action: ChangeType.update, changedFields });
             return this.toDto(updated, listId);
         });
@@ -145,14 +159,13 @@ export class PartnerContactsService {
         listId: number,
         addedBy: { id: string; name: string },
     ): Promise<{ outcome: 'added' | 'updated' | 'skipped'; reason?: SkipReason }> {
-        const attribsFor = (stored: PartnerAttribs): PartnerAttribs => mergePartner(stored, blankToUndefined(input));
         const found = await this.listmonk.findSubscriberByEmail(email);
         if (!found) {
             await this.listmonk.createSubscriber({
                 email,
-                name: input.name?.trim() || email.split('@')[0],
+                name: provided(input).name ?? email.split('@')[0], // Listmonk rejects an empty name
                 listIds: [listId],
-                attribs: { partner: attribsFor({ addedBy, addedAt: new Date().toISOString(), source: 'dashboard' }) },
+                attribs: { partner: fillMissing({ addedBy, addedAt: new Date().toISOString(), source: 'dashboard' }, input) },
             });
             return { outcome: 'added' };
         }
@@ -169,9 +182,10 @@ export class PartnerContactsService {
             sub = fresh;
         }
         const stored = storedPartner(sub);
-        const partner = attribsFor(wasOnList ? stored : { ...stored, addedBy, addedAt: new Date().toISOString(), source: 'dashboard' });
+        // No addedAt means the record was never completed (e.g. an earlier add whose PUT failed): stamp it now.
+        const partner = fillMissing(stored.addedAt ? stored : { ...stored, addedBy, addedAt: new Date().toISOString(), source: 'dashboard' }, input);
         await this.listmonk.updateSubscriber(sub, {
-            name: sub.name?.trim() ? undefined : input.name?.trim() || undefined,
+            name: sub.name?.trim() ? undefined : provided(input).name,
             attribs: { partner },
         });
         return { outcome: wasOnList ? 'updated' : 'added' };
@@ -198,7 +212,7 @@ export class PartnerContactsService {
         return {
             id: sub.id,
             email: sub.email,
-            name: sub.name,
+            name: partner.name ?? '', // never Listmonk's subscriber name: it may come from another list
             institution: partner.institution ?? null,
             type: partner.type ?? null,
             country: partner.country ?? null,
@@ -237,10 +251,3 @@ export class PartnerContactsService {
 }
 
 const sortTime = (sub: ListmonkSubscriber): number => Date.parse(storedPartner(sub).addedAt ?? sub.created_at) || 0;
-
-/** A blank spreadsheet cell means "not provided". */
-const blankToUndefined = (input: PartnerFields): PartnerFields => ({
-    institution: input.institution?.trim() || undefined,
-    type: input.type,
-    country: input.country,
-});

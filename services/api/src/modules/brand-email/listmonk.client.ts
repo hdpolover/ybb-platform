@@ -166,6 +166,8 @@ export class ListmonkClient implements OnModuleInit {
      * subscription not in `lists`, unsubscribed rows included, and an unsubscribed row that is listed keeps its
      * status. So we resend all current list ids: dropping the unsubscribed ones would erase the opt-out and
      * let a later add re-subscribe them. attribs is replaced wholesale, so top-level keys are merged here.
+     * `status: ''` makes the query keep the current status (`CASE WHEN $4 != ''`, and the handler does not
+     * validate it), so a blocklist landing between our read and this PUT is not reverted to enabled.
      */
     async updateSubscriber(
         sub: ListmonkSubscriber,
@@ -174,7 +176,7 @@ export class ListmonkClient implements OnModuleInit {
         const res = await this.request<{ data: ListmonkSubscriber }>('PUT', `${SUBSCRIBER_PATH}/${sub.id}`, {
             email: sub.email,
             name: changes.name ?? sub.name,
-            status: sub.status,
+            status: '',
             lists: sub.lists.map((l) => l.id),
             attribs: { ...sub.attribs, ...changes.attribs },
         });
