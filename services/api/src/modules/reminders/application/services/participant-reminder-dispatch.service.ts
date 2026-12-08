@@ -124,6 +124,7 @@ export class ParticipantReminderDispatchService {
     // Take sizes vary, so a retried take may be a different batch: that is safe
     // because notification dedupes each recipient per reminder, not per batch.
     const tick = { published: 0 };
+    // ponytail: only the 20 oldest sending emails drip; a 21st waits for one to finish.
     const ids = await this.reminderRepo.findSendingIds(MAX_REMINDERS_PER_TICK); // oldest first
     for (let i = ids.length - 1; i >= 0; i -= 1) {
       const take = Math.ceil((DRIP_BATCH_SIZE - tick.published) / (i + 1));
