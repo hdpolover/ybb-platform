@@ -14,6 +14,7 @@ import {
   renderReminderTokens,
 } from '../../common/utils/reminder-message-tokens';
 import { EmailTemplate } from '../../common/types/notification';
+import { asDeliveryUnknown, trackBodyHandoff } from './delivery-unknown';
 
 interface ManagedEmailTemplate {
   id: string;
@@ -97,7 +98,7 @@ export class EmailService {
         this.logger.error('Failed to create Ethereal account', e);
       }
     } else {
-      this.transporter = nodemailer.createTransport({
+      this.transporter = trackBodyHandoff(nodemailer.createTransport({
         host: smtpHost,
         port: Number(this.configService.get('SMTP_PORT')) || 587,
         secure: this.configService.get('SMTP_SECURE') === 'true',
@@ -116,7 +117,7 @@ export class EmailService {
           user: this.configService.get('SMTP_USER'),
           pass: this.configService.get('SMTP_PASS'),
         },
-      });
+      }));
     }
   }
 
@@ -1786,7 +1787,7 @@ export class EmailService {
     return (await this.sendRawEmail(to, subject, html, undefined, {
       replyTo: data.replyTo,
       allowFallback: data.allowFallback,
-    })) as unknown;
+    }).catch(asDeliveryUnknown)) as unknown;
   }
 
   /**

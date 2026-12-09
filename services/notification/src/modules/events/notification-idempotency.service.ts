@@ -1,41 +1,25 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
-import { createHash, randomUUID } from 'crypto';
+import { createHash } from 'crypto';
+import {
+  RecipientClaim,
+  RecipientClaims,
+  RedisSetClient,
+} from './recipient-claims';
+
+export type { RecipientClaim };
 
 type DedupeMeta = {
   messageId?: string;
   correlationId?: string;
 };
 
-/** Outcome of claiming one recipient of a fan-out batch; see claimRecipient(). */
-export type RecipientClaim =
-  | { state: 'claimed' }
-  | { state: 'sent'; providerMessageId: string | null }
-  | { state: 'in_progress' };
-
-const RECIPIENT_PROCESSING_PREFIX = 'processing:';
-const RECIPIENT_SENT_PREFIX = 'sent:';
-
 type DedupeResult = {
   shouldProcess: boolean;
   dedupeKey: string;
   reason: 'new' | 'duplicate' | 'disabled' | 'fallback';
 };
-
-interface RedisSetClient {
-  get(key: string): Promise<string | null>;
-  set(key: string, value: string, mode: 'EX', seconds: number): Promise<'OK' | null>;
-  set(
-    key: string,
-    value: string,
-    mode: 'EX',
-    seconds: number,
-    condition: 'NX',
-  ): Promise<'OK' | null>;
-  del(key: string): Promise<number>;
-  disconnect(): void;
-}
 
 const PAYMENT_EVENTS = new Set([
   'payment.succeeded',
@@ -56,8 +40,7 @@ export class NotificationIdempotencyService implements OnModuleDestroy {
   private readonly defaultTtlSeconds: number;
   private readonly paymentTtlSeconds: number;
   private redisClient?: RedisSetClient;
-  /** Tells "this process is sending" from "a dead process was sending" in recipient claims. */
-  private readonly instanceId = randomUUID();
+  private readonly recipients: RecipientClaims;
 
   /** Timestamp (ms) until which the circuit is open (error logs are suppressed). */
   private circuitOpenUntil = 0;
@@ -82,6 +65,13 @@ export class NotificationIdempotencyService implements OnModuleDestroy {
       ),
       7 * 24 * 60 * 60,
     );
+
+    this.recipients = new RecipientClaims({
+      client: () => this.redisClient,
+      isEnabled: this.enabled,
+      ttlSeconds: this.defaultTtlSeconds,
+      logFailure: (message, error) => this.logRedisFailure(message, error),
+    });
 
     if (!this.enabled) {
       this.logger.warn(
@@ -158,6 +148,10 @@ export class NotificationIdempotencyService implements OnModuleDestroy {
         `Failed to release idempotency key ${abbreviateDedupeKey(dedupeKey)}; the retry will be deduped`,
         error instanceof Error ? error.stack : String(error),
       );
+    } finally {
+      // After the delete: until it lands our marker is still live, and if it
+      // failed the marker left behind is stale, not in flight.
+      this.recipients.forget(dedupeKey);
     }
   }
 
@@ -195,81 +189,17 @@ export class NotificationIdempotencyService implements OnModuleDestroy {
     }
   }
 
-  /**
-   * Claims one recipient of a fan-out batch so a reprocessed message resumes
-   * instead of re-mailing. A claim left by another instance means that process
-   * died mid-send, so it is taken over (the email may then go out twice, the
-   * same trade as claimRedelivery). Every failure mode falls back to 'claimed':
-   * a duplicate beats a silent drop.
-   * ponytail: "another instance" is read as "dead", which holds while exactly
-   * one notification process consumes the queue. With two live ones they would
-   * take each other's recipients over and mail a batch twice; make the
-   * takeover a compare-and-set (Lua) before running a second replica.
-   */
-  async claimRecipient(key: string): Promise<RecipientClaim> {
-    if (!this.enabled || !this.redisClient) return { state: 'claimed' };
-    const mine = `${RECIPIENT_PROCESSING_PREFIX}${this.instanceId}`;
-    try {
-      const setResult = await this.redisClient.set(
-        key,
-        mine,
-        'EX',
-        this.defaultTtlSeconds,
-        'NX',
-      );
-      if (setResult === 'OK') return { state: 'claimed' };
-
-      const existing = await this.redisClient.get(key);
-      if (existing === null) {
-        // Expired or released between the two calls; whoever wins the retry sends.
-        const retried = await this.redisClient.set(
-          key,
-          mine,
-          'EX',
-          this.defaultTtlSeconds,
-          'NX',
-        );
-        return { state: retried === 'OK' ? 'claimed' : 'in_progress' };
-      }
-      if (existing.startsWith(RECIPIENT_SENT_PREFIX)) {
-        return {
-          state: 'sent',
-          providerMessageId:
-            existing.slice(RECIPIENT_SENT_PREFIX.length) || null,
-        };
-      }
-      if (existing === mine) return { state: 'in_progress' };
-
-      await this.redisClient.set(key, mine, 'EX', this.defaultTtlSeconds);
-      return { state: 'claimed' };
-    } catch (error) {
-      this.logRedisFailure(
-        `Failed to claim recipient ${abbreviateDedupeKey(key)}; sending in fallback mode`,
-        error,
-      );
-      return { state: 'claimed' };
-    }
+  /** Per-recipient send-once records; see RecipientClaims. */
+  claimRecipient(key: string): Promise<RecipientClaim> {
+    return this.recipients.claim(key);
   }
 
-  /** Records a delivered email. Never throws: the email is out, so a Redis failure here is not a send failure. */
-  async markRecipientSent(
-    key: string,
-    providerMessageId: string | null,
-  ): Promise<void> {
-    if (!this.redisClient) return;
-    try {
-      await this.redisClient.set(
-        key,
-        `${RECIPIENT_SENT_PREFIX}${providerMessageId ?? ''}`,
-        'EX',
-        this.defaultTtlSeconds,
-      );
-    } catch (error) {
-      this.logRedisFailure(
-        `Failed to record sent recipient ${abbreviateDedupeKey(key)}; a reprocessed batch may mail them again`,
-        error,
-      );
-    }
+  markRecipientUnknown(key: string): Promise<void> {
+    return this.recipients.markUnknown(key);
+  }
+
+  markRecipientSent(key: string, providerMessageId: string | null): Promise<void> {
+    return this.recipients.markSent(key, providerMessageId);
   }
 
   /** One line per cooldown, not one stack trace per recipient of a batch, while Redis is down. */

@@ -2,6 +2,10 @@ import { Controller, Logger } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { Ctx, EventPattern, Payload, RmqContext } from '@nestjs/microservices';
 import { EmailService } from '../email/email.service';
+import {
+  DELIVERY_UNKNOWN_MESSAGE,
+  DeliveryUnknownError,
+} from '../email/delivery-unknown';
 import { ReceiptService } from '../email/receipt.service';
 import {
   maskEmail,
@@ -1440,8 +1444,7 @@ export class EventsController {
         // recorded: a 20k drip (~100 min) is well inside it.
         // ponytail: a payload without reminderId (old API) keys on the message.
         // ponytail: keys written before this keying (per-message) are not read, so deploy
-        // only while no participant email is `sending`; and a processing marker left by a
-        // failed Redis delete blocks that person for 24h (row stays pending) until it expires.
+        // only while no participant email is `sending`.
         const recipientKeyPrefix = reminderId
           ? `notification:idempotency:participant-reminder:${reminderId}`
           : dedupeKey;
@@ -1599,6 +1602,14 @@ export class EventsController {
 
     const claim = await this.idempotencyService.claimRecipient(key);
     if (claim.state === 'in_progress') return null;
+    if (claim.state === 'unknown') {
+      // Skipped, not re-sent, and reported failed again so the admin still sees it.
+      return {
+        participantId: recipient.participantId,
+        providerMessageId: null,
+        error: DELIVERY_UNKNOWN_MESSAGE,
+      };
+    }
     if (claim.state === 'sent') {
       return {
         participantId: recipient.participantId,
@@ -1617,6 +1628,15 @@ export class EventsController {
       };
     } catch (error) {
       logFailure(error);
+      if (error instanceof DeliveryUnknownError) {
+        // The mail may be out: keep the key so nothing re-sends it.
+        await this.idempotencyService.markRecipientUnknown(key);
+        return {
+          participantId: recipient.participantId,
+          providerMessageId: null,
+          error: DELIVERY_UNKNOWN_MESSAGE,
+        };
+      }
       // Free the recipient so a later reprocessing retries them.
       await this.idempotencyService.release(key);
       return {

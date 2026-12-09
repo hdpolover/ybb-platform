@@ -1,6 +1,7 @@
 import { EventsController } from './events.controller';
 import { EmailService } from '../email/email.service';
 import { ReceiptService } from '../email/receipt.service';
+import { DELIVERY_UNKNOWN_MESSAGE, DeliveryUnknownError } from '../email/delivery-unknown';
 import { NotificationIdempotencyService } from './notification-idempotency.service';
 import { RabbitMQProducerService } from '../../shared/rabbitmq/rabbitmq-producer.service';
 import { RmqContext } from '@nestjs/microservices';
@@ -579,6 +580,49 @@ describe('EventsController.handleDraftNudge', () => {
           { participantId: 'p-a', providerMessageId: 'msg-a', error: null },
           { participantId: 'p-b', providerMessageId: 'msg-b', error: null },
         ],
+      });
+    });
+
+    it('keeps the key and reports a delivery-unknown send as failed, then reports it failed again without re-sending', async () => {
+      const sendParticipantReminderEmail = jest.fn().mockRejectedValue(new DeliveryUnknownError());
+      const emit = jest.fn().mockResolvedValue(true);
+      const claimRecipient = jest
+        .fn()
+        .mockResolvedValueOnce({ state: 'claimed' })
+        .mockResolvedValueOnce({ state: 'unknown' });
+      const markRecipientUnknown = jest.fn().mockResolvedValue(undefined);
+      const release = jest.fn();
+      claimRedelivery.mockResolvedValue(true);
+      const fanOutController = new EventsController(
+        { sendParticipantReminderEmail } as unknown as EmailService,
+        {} as ReceiptService,
+        { shouldProcess, claimRedelivery, claimRecipient, markRecipientUnknown, release } as unknown as NotificationIdempotencyService,
+        { emit } as unknown as RabbitMQProducerService,
+      );
+      const payload = (participantId: string) => ({
+        reminderId: 'rem-1',
+        programId: 'prog-1',
+        subject: 'Subject',
+        body: 'Body',
+        recipients: [{ participantId, email: `${participantId}@example.com` }],
+      });
+
+      await fanOutController.handleParticipantReminderDispatch(payload('p-a'), redeliveredContext());
+      await fanOutController.handleParticipantReminderDispatch(payload('p-a'), redeliveredContext());
+
+      expect(sendParticipantReminderEmail).toHaveBeenCalledTimes(1);
+      expect(markRecipientUnknown).toHaveBeenCalledTimes(1);
+      expect(release).not.toHaveBeenCalled();
+      const unknown = { participantId: 'p-a', providerMessageId: null, error: DELIVERY_UNKNOWN_MESSAGE };
+      expect(emit).toHaveBeenNthCalledWith(1, 'reminder.participant.send_result', {
+        reminderId: 'rem-1',
+        programId: 'prog-1',
+        results: [unknown],
+      });
+      expect(emit).toHaveBeenNthCalledWith(2, 'reminder.participant.send_result', {
+        reminderId: 'rem-1',
+        programId: 'prog-1',
+        results: [unknown],
       });
     });
 

@@ -5,6 +5,8 @@ import {
   EmailService,
   SMTP_MAX_MESSAGES_PER_SECOND,
 } from './email.service';
+import { DeliveryUnknownError, trackBodyHandoff } from './delivery-unknown';
+import * as net from 'net';
 
 // Real nodemailer, wrapped so the transport options can be asserted.
 jest.mock('nodemailer', () => {
@@ -554,6 +556,129 @@ describe('EmailService.sendParticipantReminderEmail', () => {
       }),
     ).rejects.toThrow('ses down');
     expect(resendSend).not.toHaveBeenCalled();
+  });
+
+  it('maps a mid-session timeout or drop to delivery-unknown and leaves clear failures retryable', async () => {
+    const { service, sendMail } = build();
+    const smtpError = (message: string, props: Record<string, unknown>) =>
+      Object.assign(new Error(message), props);
+    const send = () =>
+      service.sendParticipantReminderEmail('a@x.com', {
+        ...base,
+        bodyFormat: 'html',
+        body: '<p>x</p>',
+        allowFallback: false,
+      });
+
+    sendMail.mockRejectedValueOnce(smtpError('Timeout', { code: 'ETIMEDOUT', command: 'CONN' }));
+    await expect(send()).rejects.toBeInstanceOf(DeliveryUnknownError);
+    sendMail.mockRejectedValueOnce(
+      smtpError('Connection closed unexpectedly', { code: 'ECONNECTION', command: 'CONN' }),
+    );
+    await expect(send()).rejects.toBeInstanceOf(DeliveryUnknownError);
+
+    for (const clear of [
+      smtpError('Connection timeout', { code: 'ETIMEDOUT', command: 'CONN' }),
+      smtpError('connect ECONNREFUSED', { code: 'ESOCKET', command: 'CONN', syscall: 'connect' }),
+      smtpError('Message failed: 550 no', { code: 'EMESSAGE', command: 'DATA', responseCode: 550 }),
+      smtpError('Invalid login', { code: 'EAUTH', command: 'AUTH PLAIN', responseCode: 535 }),
+    ]) {
+      sendMail.mockRejectedValueOnce(clear);
+      await expect(send()).rejects.toBe(clear);
+    }
+  });
+
+  describe('delivery-unknown against a real socket', () => {
+    type DropAt = 'ehlo' | 'mail' | 'rcpt' | 'data' | 'after-body';
+    // Minimal SMTP server that drops the connection at a chosen phase.
+    const startServer = (dropAt: DropAt) =>
+      new Promise<{ port: number; close: () => void }>((resolve) => {
+        const server = net.createServer((sock) => {
+          sock.on('error', () => undefined);
+          sock.write('220 fake ESMTP\r\n');
+          let buf = '';
+          let inData = false;
+          sock.on('data', (chunk) => {
+            buf += chunk.toString('latin1');
+            for (;;) {
+              if (inData) {
+                const end = buf.indexOf('\r\n.\r\n');
+                if (end < 0) return;
+                buf = buf.slice(end + 5);
+                inData = false;
+                if (dropAt === 'after-body') return void sock.destroy();
+                sock.write('250 queued\r\n');
+                continue;
+              }
+              const eol = buf.indexOf('\r\n');
+              if (eol < 0) return;
+              const cmd = buf.slice(0, 4).toUpperCase();
+              buf = buf.slice(eol + 2);
+              if (cmd === 'EHLO' || cmd === 'HELO') {
+                if (dropAt === 'ehlo') return void sock.destroy();
+                sock.write('250 fake\r\n');
+              } else if (dropAt === cmd.toLowerCase()) {
+                return void sock.destroy();
+              } else if (cmd === 'DATA') {
+                sock.write('354 go\r\n');
+                inData = true;
+              } else if (cmd === 'QUIT') {
+                sock.end('221 bye\r\n');
+              } else {
+                sock.write('250 ok\r\n');
+              }
+            }
+          });
+        });
+        server.listen(0, '127.0.0.1', () =>
+          resolve({
+            port: (server.address() as net.AddressInfo).port,
+            close: () => server.close(),
+          }),
+        );
+      });
+
+    const sendThroughDroppingServer = async (dropAt: DropAt) => {
+      const server = await startServer(dropAt);
+      const service = new EmailService({
+        get: (key: string) => (key === 'SMTP_HOST' ? 'localhost' : undefined),
+      } as unknown as ConfigService);
+      const transporter = nodemailer.createTransport({
+        host: '127.0.0.1',
+        port: server.port,
+        ignoreTLS: true,
+        pool: true,
+        socketTimeout: 5000,
+      });
+      (service as any).transporter = trackBodyHandoff(transporter);
+      try {
+        await service.sendParticipantReminderEmail('a@x.com', {
+          ...base,
+          bodyFormat: 'html',
+          body: '<p>x</p>',
+          allowFallback: false,
+        });
+        throw new Error('expected the send to fail');
+      } catch (error) {
+        return error;
+      } finally {
+        transporter.close();
+        server.close();
+      }
+    };
+
+    it.each(['ehlo', 'mail', 'rcpt', 'data'] as const)(
+      'keeps a drop at %s, before the body started, retryable',
+      async (dropAt) => {
+        const error = await sendThroughDroppingServer(dropAt);
+        expect(error).not.toBeInstanceOf(DeliveryUnknownError);
+        expect((error as { bodySent?: boolean }).bodySent).toBe(false);
+      },
+    );
+
+    it('reports a drop after the body was sent as delivery unknown', async () => {
+      expect(await sendThroughDroppingServer('after-body')).toBeInstanceOf(DeliveryUnknownError);
+    });
   });
 
   it('passes replyTo to both SMTP and Resend', async () => {
