@@ -445,6 +445,70 @@ describe('NotificationIdempotencyService', () => {
       await expect(service.claimRecipient(KEY)).resolves.toEqual({ state: 'claimed' });
     });
 
+    // A tiny Redis whose writes of chosen values can be made to fail.
+    const storeClient = (failWrite: (value: string) => boolean = () => false) => {
+      const store = new Map<string, string>();
+      return {
+        set: jest.fn((key: string, value: string, ...rest: unknown[]) => {
+          if (failWrite(value)) return Promise.reject(new Error('redis down'));
+          if (rest.includes('NX') && store.has(key)) return Promise.resolve(null);
+          store.set(key, value);
+          return Promise.resolve('OK');
+        }),
+        get: jest.fn((key: string) => Promise.resolve(store.get(key) ?? null)),
+        del: jest.fn((key: string) => Promise.resolve(Number(store.delete(key)))),
+      };
+    };
+
+    it('keeps a recipient blocked when the sent-marker write fails (the email is out)', async () => {
+      const { service } = makeRecipientService(storeClient((v) => v.startsWith('sent:')));
+
+      await service.claimRecipient(KEY);
+      await service.markRecipientSent(KEY, 'msg-1');
+      await expect(service.claimRecipient(KEY)).resolves.toEqual({ state: 'in_progress' });
+    });
+
+    it('keeps a recipient blocked when the unknown-marker write fails (the mail may be out)', async () => {
+      const { service } = makeRecipientService(storeClient((v) => v === 'unknown'));
+
+      await service.claimRecipient(KEY);
+      await service.markRecipientUnknown(KEY);
+      await expect(service.claimRecipient(KEY)).resolves.toEqual({ state: 'in_progress' });
+    });
+
+    it('keeps a recipient in flight while its release delete is still pending', async () => {
+      const client = storeClient();
+      let openGate!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        openGate = resolve;
+      });
+      const realDel = client.del;
+      client.del = jest.fn((key: string) => gate.then(() => realDel(key))) as unknown as typeof client.del;
+      const { service } = makeRecipientService(client);
+
+      await service.claimRecipient(KEY);
+      const releasing = service.release(KEY);
+      await expect(service.claimRecipient(KEY)).resolves.toEqual({ state: 'in_progress' });
+      openGate();
+      await releasing;
+    });
+
+    it('treats a claim whose reply was lost as in flight, not as stale', async () => {
+      let lostReply = true;
+      const client = storeClient();
+      const realSet = client.set;
+      client.set = jest.fn((key: string, value: string, ...rest: unknown[]) => {
+        const result = realSet(key, value, ...rest);
+        if (!lostReply) return result;
+        lostReply = false;
+        return result.then(() => Promise.reject(new Error('timeout'))); // landed, reply lost
+      }) as unknown as typeof client.set;
+      const { service } = makeRecipientService(client);
+
+      await expect(service.claimRecipient(KEY)).resolves.toEqual({ state: 'claimed' });
+      await expect(service.claimRecipient(KEY)).resolves.toEqual({ state: 'in_progress' });
+    });
+
     it('keeps an unknown-outcome recipient blocked and reports it as unknown', async () => {
       const store = new Map<string, string>();
       const { service } = makeRecipientService({
