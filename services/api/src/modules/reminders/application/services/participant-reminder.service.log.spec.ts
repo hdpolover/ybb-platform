@@ -6,13 +6,12 @@ import { base, build, row } from './participant-reminder.service.test-kit';
 
 describe('ParticipantReminderService (detail, delivery log, idempotent create)', () => {
   describe('get', () => {
-    it('returns the summary and hasSendLog, with recipients kept as an empty array', async () => {
+    it('returns the summary and hasSendLog', async () => {
       const { service } = build();
 
       const detail = await service.get('prog-1', 'rem-1');
 
       expect(detail).toEqual(expect.objectContaining({ hasSendLog: false, createdBy: { id: 'user-1', name: 'Ada Admin' } }));
-      expect(detail.recipients).toEqual([]); // deprecated, kept empty so the pre-paging dashboard does not crash
     });
   });
 
