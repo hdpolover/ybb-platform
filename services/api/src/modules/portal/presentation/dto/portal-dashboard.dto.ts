@@ -78,6 +78,12 @@ export class PortalApplicationSummaryDto {
     })
     fullyFundedRegistrationClosed?: boolean;
 
+    @ApiProperty({
+        description:
+            "True when the application's program has ended (completed or cancelled); it is no longer in any selection.",
+    })
+    isProgramClosed: boolean;
+
     @ApiProperty()
     progress: number;
 

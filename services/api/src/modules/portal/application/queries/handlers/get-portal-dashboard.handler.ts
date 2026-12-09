@@ -411,6 +411,7 @@ export class GetPortalDashboardHandler implements IQueryHandler<GetPortalDashboa
                 // portal only reveals one once the announcement date has arrived.
                 fundingDecision: resolveVisibleFundingDecision(latestApplication.fundingDecision, announcedAt, now),
                 fundingResultsAnnouncedAt: announcedAt?.toISOString() ?? null,
+                isProgramClosed,
             };
 
             const sysAnnouncements = latestApplication.program.announcements.map(a => ({

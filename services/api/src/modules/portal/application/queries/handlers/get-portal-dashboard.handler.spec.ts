@@ -440,6 +440,7 @@ describe('GetPortalDashboardHandler', () => {
 
             expect(result.stats?.totalRequired).toEqual({ amount: 0, currency: 'USD' });
             expect(result.alerts.some((alert) => alert.id === 'payment-due')).toBe(false);
+            expect(result.activeApplication?.isProgramClosed).toBe(true);
         },
     );
 
@@ -457,6 +458,7 @@ describe('GetPortalDashboardHandler', () => {
 
         expect(result.stats?.totalRequired).toEqual({ amount: 15, currency: 'USD' });
         expect(result.alerts.some((alert) => alert.id === 'payment-due')).toBe(true);
+        expect(result.activeApplication?.isProgramClosed).toBe(false);
     });
 
     const buildAppWithFfTier = (
