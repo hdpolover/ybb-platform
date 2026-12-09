@@ -5,6 +5,7 @@ import {
   EmailService,
   SMTP_MAX_MESSAGES_PER_SECOND,
 } from './email.service';
+import { DeliveryUnknownError } from './delivery-unknown';
 
 // Real nodemailer, wrapped so the transport options can be asserted.
 jest.mock('nodemailer', () => {
@@ -554,6 +555,36 @@ describe('EmailService.sendParticipantReminderEmail', () => {
       }),
     ).rejects.toThrow('ses down');
     expect(resendSend).not.toHaveBeenCalled();
+  });
+
+  it('maps a mid-session timeout or drop to delivery-unknown and leaves clear failures retryable', async () => {
+    const { service, sendMail } = build();
+    const smtpError = (message: string, props: Record<string, unknown>) =>
+      Object.assign(new Error(message), props);
+    const send = () =>
+      service.sendParticipantReminderEmail('a@x.com', {
+        ...base,
+        bodyFormat: 'html',
+        body: '<p>x</p>',
+        allowFallback: false,
+      });
+
+    sendMail.mockRejectedValueOnce(smtpError('Timeout', { code: 'ETIMEDOUT', command: 'CONN' }));
+    await expect(send()).rejects.toBeInstanceOf(DeliveryUnknownError);
+    sendMail.mockRejectedValueOnce(
+      smtpError('Connection closed unexpectedly', { code: 'ECONNECTION', command: 'CONN' }),
+    );
+    await expect(send()).rejects.toBeInstanceOf(DeliveryUnknownError);
+
+    for (const clear of [
+      smtpError('Connection timeout', { code: 'ETIMEDOUT', command: 'CONN' }),
+      smtpError('connect ECONNREFUSED', { code: 'ESOCKET', command: 'CONN', syscall: 'connect' }),
+      smtpError('Message failed: 550 no', { code: 'EMESSAGE', command: 'DATA', responseCode: 550 }),
+      smtpError('Invalid login', { code: 'EAUTH', command: 'AUTH PLAIN', responseCode: 535 }),
+    ]) {
+      sendMail.mockRejectedValueOnce(clear);
+      await expect(send()).rejects.toBe(clear);
+    }
   });
 
   it('passes replyTo to both SMTP and Resend', async () => {

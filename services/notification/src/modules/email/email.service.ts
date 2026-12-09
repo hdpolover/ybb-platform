@@ -14,6 +14,7 @@ import {
   renderReminderTokens,
 } from '../../common/utils/reminder-message-tokens';
 import { EmailTemplate } from '../../common/types/notification';
+import { DeliveryUnknownError, isDeliveryUnknown } from './delivery-unknown';
 
 interface ManagedEmailTemplate {
   id: string;
@@ -1783,10 +1784,14 @@ export class EmailService {
     }
 
     const html = this.renderBodyWithLayout(body, templateData);
-    return (await this.sendRawEmail(to, subject, html, undefined, {
-      replyTo: data.replyTo,
-      allowFallback: data.allowFallback,
-    })) as unknown;
+    try {
+      return (await this.sendRawEmail(to, subject, html, undefined, {
+        replyTo: data.replyTo,
+        allowFallback: data.allowFallback,
+      })) as unknown;
+    } catch (error) {
+      throw isDeliveryUnknown(error) ? new DeliveryUnknownError() : error;
+    }
   }
 
   /**

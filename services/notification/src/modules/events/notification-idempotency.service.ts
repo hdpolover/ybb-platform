@@ -12,10 +12,13 @@ type DedupeMeta = {
 export type RecipientClaim =
   | { state: 'claimed' }
   | { state: 'sent'; providerMessageId: string | null }
+  | { state: 'unknown' }
   | { state: 'in_progress' };
 
 const RECIPIENT_PROCESSING_PREFIX = 'processing:';
 const RECIPIENT_SENT_PREFIX = 'sent:';
+// The mail server may have accepted the message but we never read its reply.
+const RECIPIENT_UNKNOWN_VALUE = 'unknown';
 
 type DedupeResult = {
   shouldProcess: boolean;
@@ -58,6 +61,12 @@ export class NotificationIdempotencyService implements OnModuleDestroy {
   private redisClient?: RedisSetClient;
   /** Tells "this process is sending" from "a dead process was sending" in recipient claims. */
   private readonly instanceId = randomUUID();
+  /**
+   * Recipient keys this process is sending right now. Our own marker in Redis
+   * only blocks while the key is in here: a marker that outlived its send (the
+   * release after a failed send failed too) is stale, not in flight.
+   */
+  private readonly recipientsInFlight = new Set<string>();
 
   /** Timestamp (ms) until which the circuit is open (error logs are suppressed). */
   private circuitOpenUntil = 0;
@@ -148,6 +157,8 @@ export class NotificationIdempotencyService implements OnModuleDestroy {
    * this the DLX retry of the same message is deduped and the email is lost.
    */
   async release(dedupeKey: string): Promise<void> {
+    // Before the delete: if it fails, the marker left behind is stale, not in flight.
+    this.recipientsInFlight.delete(dedupeKey);
     if (!this.redisClient) return;
     try {
       await this.redisClient.del(dedupeKey);
@@ -217,7 +228,7 @@ export class NotificationIdempotencyService implements OnModuleDestroy {
         this.defaultTtlSeconds,
         'NX',
       );
-      if (setResult === 'OK') return { state: 'claimed' };
+      if (setResult === 'OK') return this.claimed(key);
 
       const existing = await this.redisClient.get(key);
       if (existing === null) {
@@ -229,7 +240,7 @@ export class NotificationIdempotencyService implements OnModuleDestroy {
           this.defaultTtlSeconds,
           'NX',
         );
-        return { state: retried === 'OK' ? 'claimed' : 'in_progress' };
+        return retried === 'OK' ? this.claimed(key) : { state: 'in_progress' };
       }
       if (existing.startsWith(RECIPIENT_SENT_PREFIX)) {
         return {
@@ -238,16 +249,48 @@ export class NotificationIdempotencyService implements OnModuleDestroy {
             existing.slice(RECIPIENT_SENT_PREFIX.length) || null,
         };
       }
-      if (existing === mine) return { state: 'in_progress' };
+      if (existing === RECIPIENT_UNKNOWN_VALUE) return { state: 'unknown' };
+      if (existing === mine && this.recipientsInFlight.has(key)) {
+        return { state: 'in_progress' };
+      }
 
+      // Another instance's marker (it died), or ours left behind by a failed release.
       await this.redisClient.set(key, mine, 'EX', this.defaultTtlSeconds);
-      return { state: 'claimed' };
+      return this.claimed(key);
     } catch (error) {
       this.logRedisFailure(
         `Failed to claim recipient ${abbreviateDedupeKey(key)}; sending in fallback mode`,
         error,
       );
       return { state: 'claimed' };
+    }
+  }
+
+  private claimed(key: string): RecipientClaim {
+    this.recipientsInFlight.add(key);
+    return { state: 'claimed' };
+  }
+
+  /**
+   * Records a send whose outcome we could not read. The key stays, so a
+   * reprocessed batch or a rescheduled email skips the recipient (reported
+   * failed again, never sent) instead of mailing them twice. Never throws.
+   */
+  async markRecipientUnknown(key: string): Promise<void> {
+    this.recipientsInFlight.delete(key);
+    if (!this.redisClient) return;
+    try {
+      await this.redisClient.set(
+        key,
+        RECIPIENT_UNKNOWN_VALUE,
+        'EX',
+        this.defaultTtlSeconds,
+      );
+    } catch (error) {
+      this.logRedisFailure(
+        `Failed to record unknown-outcome recipient ${abbreviateDedupeKey(key)}; a rescheduled email may mail them again`,
+        error,
+      );
     }
   }
 
@@ -264,6 +307,8 @@ export class NotificationIdempotencyService implements OnModuleDestroy {
         'EX',
         this.defaultTtlSeconds,
       );
+      // Not cleared when the write fails: the email is out, so the lingering marker must keep blocking.
+      this.recipientsInFlight.delete(key);
     } catch (error) {
       this.logRedisFailure(
         `Failed to record sent recipient ${abbreviateDedupeKey(key)}; a reprocessed batch may mail them again`,

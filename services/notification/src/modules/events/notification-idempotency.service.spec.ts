@@ -428,6 +428,39 @@ describe('NotificationIdempotencyService', () => {
       await expect(service.claimRecipient(KEY)).resolves.toEqual({ state: 'in_progress' });
     });
 
+    it('takes over its own stale marker when the release after a failed send failed too', async () => {
+      const store = new Map<string, string>();
+      const { service } = makeRecipientService({
+        set: jest.fn((key: string, value: string, ...rest: unknown[]) => {
+          if (rest.includes('NX') && store.has(key)) return Promise.resolve(null);
+          store.set(key, value);
+          return Promise.resolve('OK');
+        }),
+        get: jest.fn((key: string) => Promise.resolve(store.get(key) ?? null)),
+        del: jest.fn().mockRejectedValue(new Error('redis down')),
+      });
+
+      await service.claimRecipient(KEY);
+      await service.release(KEY); // del fails; the processing marker lingers
+      await expect(service.claimRecipient(KEY)).resolves.toEqual({ state: 'claimed' });
+    });
+
+    it('keeps an unknown-outcome recipient blocked and reports it as unknown', async () => {
+      const store = new Map<string, string>();
+      const { service } = makeRecipientService({
+        set: jest.fn((key: string, value: string, ...rest: unknown[]) => {
+          if (rest.includes('NX') && store.has(key)) return Promise.resolve(null);
+          store.set(key, value);
+          return Promise.resolve('OK');
+        }),
+        get: jest.fn((key: string) => Promise.resolve(store.get(key) ?? null)),
+      });
+
+      await service.claimRecipient(KEY);
+      await service.markRecipientUnknown(KEY);
+      await expect(service.claimRecipient(KEY)).resolves.toEqual({ state: 'unknown' });
+    });
+
     it('takes over a claim left by another instance and overwrites it', async () => {
       const { service, redis } = makeRecipientService({
         set: jest
