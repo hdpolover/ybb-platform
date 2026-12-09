@@ -589,8 +589,9 @@ describe('EmailService.sendParticipantReminderEmail', () => {
   });
 
   describe('delivery-unknown against a real socket', () => {
+    type DropAt = 'ehlo' | 'mail' | 'rcpt' | 'data' | 'after-body';
     // Minimal SMTP server that drops the connection at a chosen phase.
-    const startServer = (dropAt: 'ehlo' | 'after-body') =>
+    const startServer = (dropAt: DropAt) =>
       new Promise<{ port: number; close: () => void }>((resolve) => {
         const server = net.createServer((sock) => {
           sock.on('error', () => undefined);
@@ -616,6 +617,8 @@ describe('EmailService.sendParticipantReminderEmail', () => {
               if (cmd === 'EHLO' || cmd === 'HELO') {
                 if (dropAt === 'ehlo') return void sock.destroy();
                 sock.write('250 fake\r\n');
+              } else if (dropAt === cmd.toLowerCase()) {
+                return void sock.destroy();
               } else if (cmd === 'DATA') {
                 sock.write('354 go\r\n');
                 inData = true;
@@ -635,7 +638,7 @@ describe('EmailService.sendParticipantReminderEmail', () => {
         );
       });
 
-    const sendThroughDroppingServer = async (dropAt: 'ehlo' | 'after-body') => {
+    const sendThroughDroppingServer = async (dropAt: DropAt) => {
       const server = await startServer(dropAt);
       const service = new EmailService({
         get: (key: string) => (key === 'SMTP_HOST' ? 'localhost' : undefined),
@@ -647,8 +650,7 @@ describe('EmailService.sendParticipantReminderEmail', () => {
         pool: true,
         socketTimeout: 5000,
       });
-      trackBodyHandoff(transporter);
-      (service as any).transporter = transporter;
+      (service as any).transporter = trackBodyHandoff(transporter);
       try {
         await service.sendParticipantReminderEmail('a@x.com', {
           ...base,
@@ -665,11 +667,14 @@ describe('EmailService.sendParticipantReminderEmail', () => {
       }
     };
 
-    it('keeps a drop before the body started retryable', async () => {
-      const error = await sendThroughDroppingServer('ehlo');
-      expect(error).not.toBeInstanceOf(DeliveryUnknownError);
-      expect((error as { bodySent?: boolean }).bodySent).toBe(false);
-    });
+    it.each(['ehlo', 'mail', 'rcpt', 'data'] as const)(
+      'keeps a drop at %s, before the body started, retryable',
+      async (dropAt) => {
+        const error = await sendThroughDroppingServer(dropAt);
+        expect(error).not.toBeInstanceOf(DeliveryUnknownError);
+        expect((error as { bodySent?: boolean }).bodySent).toBe(false);
+      },
+    );
 
     it('reports a drop after the body was sent as delivery unknown', async () => {
       expect(await sendThroughDroppingServer('after-body')).toBeInstanceOf(DeliveryUnknownError);

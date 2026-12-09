@@ -14,12 +14,7 @@ import {
   renderReminderTokens,
 } from '../../common/utils/reminder-message-tokens';
 import { EmailTemplate } from '../../common/types/notification';
-import {
-  BodyProbe,
-  DeliveryUnknownError,
-  isDeliveryUnknown,
-  trackBodyHandoff,
-} from './delivery-unknown';
+import { asDeliveryUnknown, trackBodyHandoff } from './delivery-unknown';
 
 interface ManagedEmailTemplate {
   id: string;
@@ -103,7 +98,7 @@ export class EmailService {
         this.logger.error('Failed to create Ethereal account', e);
       }
     } else {
-      this.transporter = nodemailer.createTransport({
+      this.transporter = trackBodyHandoff(nodemailer.createTransport({
         host: smtpHost,
         port: Number(this.configService.get('SMTP_PORT')) || 587,
         secure: this.configService.get('SMTP_SECURE') === 'true',
@@ -122,8 +117,7 @@ export class EmailService {
           user: this.configService.get('SMTP_USER'),
           pass: this.configService.get('SMTP_PASS'),
         },
-      });
-      trackBodyHandoff(this.transporter);
+      }));
     }
   }
 
@@ -549,11 +543,8 @@ export class EmailService {
     attachments?: any[],
     replyTo?: string,
   ) {
-    const deliveryProbe: BodyProbe = {};
     try {
       const info = await this.transporter.sendMail({
-        // Not a nodemailer option: read back by the trackBodyHandoff() plugin.
-        deliveryProbe,
         from:
           this.configService.get('SMTP_FROM') ||
           '"YBB Notification" <no-reply@ybb.com>',
@@ -562,7 +553,7 @@ export class EmailService {
         html,
         attachments,
         replyTo,
-      } as nodemailer.SendMailOptions);
+      });
 
       this.logger.log(`Email sent via SMTP: ${info.messageId}`);
       if (
@@ -579,10 +570,6 @@ export class EmailService {
         `Failed to send email via SMTP to ${maskEmail(to)}`,
         error,
       );
-      // Read by isDeliveryUnknown(): did the body get handed over before this failed?
-      if (error && typeof error === 'object') {
-        (error as { bodySent?: boolean }).bodySent = deliveryProbe.bodySent;
-      }
       throw error;
     }
   }
@@ -1797,14 +1784,10 @@ export class EmailService {
     }
 
     const html = this.renderBodyWithLayout(body, templateData);
-    try {
-      return (await this.sendRawEmail(to, subject, html, undefined, {
-        replyTo: data.replyTo,
-        allowFallback: data.allowFallback,
-      })) as unknown;
-    } catch (error) {
-      throw isDeliveryUnknown(error) ? new DeliveryUnknownError() : error;
-    }
+    return (await this.sendRawEmail(to, subject, html, undefined, {
+      replyTo: data.replyTo,
+      allowFallback: data.allowFallback,
+    }).catch(asDeliveryUnknown)) as unknown;
   }
 
   /**
