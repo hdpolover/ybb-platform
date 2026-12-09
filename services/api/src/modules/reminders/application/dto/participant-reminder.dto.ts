@@ -143,8 +143,6 @@ export class ParticipantReminderDetailResponseDto extends ParticipantReminderRes
    * The UI must not render a bare "0 sent" for a reminder that never ran.
    */
   hasSendLog: boolean;
-  /** @deprecated Kept empty for one release so the pre-paging dashboard degrades to an empty table. */
-  recipients: ParticipantReminderSendResponseDto[];
 }
 
 /** One page of GET :programId/reminders/:id/recipients (the interceptor turns `items` into data + meta). */

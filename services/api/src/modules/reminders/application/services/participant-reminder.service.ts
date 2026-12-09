@@ -128,7 +128,6 @@ export class ParticipantReminderService {
       // to an empty audience has none either, and audienceCount === 0 is what
       // distinguishes those two in the UI.
       hasSendLog: summary.total > 0,
-      recipients: [],
     };
   }
 
