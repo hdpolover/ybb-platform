@@ -14,7 +14,12 @@ import {
   renderReminderTokens,
 } from '../../common/utils/reminder-message-tokens';
 import { EmailTemplate } from '../../common/types/notification';
-import { DeliveryUnknownError, isDeliveryUnknown } from './delivery-unknown';
+import {
+  BodyProbe,
+  DeliveryUnknownError,
+  isDeliveryUnknown,
+  trackBodyHandoff,
+} from './delivery-unknown';
 
 interface ManagedEmailTemplate {
   id: string;
@@ -118,6 +123,7 @@ export class EmailService {
           pass: this.configService.get('SMTP_PASS'),
         },
       });
+      trackBodyHandoff(this.transporter);
     }
   }
 
@@ -543,8 +549,11 @@ export class EmailService {
     attachments?: any[],
     replyTo?: string,
   ) {
+    const deliveryProbe: BodyProbe = {};
     try {
       const info = await this.transporter.sendMail({
+        // Not a nodemailer option: read back by the trackBodyHandoff() plugin.
+        deliveryProbe,
         from:
           this.configService.get('SMTP_FROM') ||
           '"YBB Notification" <no-reply@ybb.com>',
@@ -553,7 +562,7 @@ export class EmailService {
         html,
         attachments,
         replyTo,
-      });
+      } as nodemailer.SendMailOptions);
 
       this.logger.log(`Email sent via SMTP: ${info.messageId}`);
       if (
@@ -570,6 +579,10 @@ export class EmailService {
         `Failed to send email via SMTP to ${maskEmail(to)}`,
         error,
       );
+      // Read by isDeliveryUnknown(): did the body get handed over before this failed?
+      if (error && typeof error === 'object') {
+        (error as { bodySent?: boolean }).bodySent = deliveryProbe.bodySent;
+      }
       throw error;
     }
   }
