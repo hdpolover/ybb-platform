@@ -20,7 +20,7 @@ import { RabbitMQProducerService } from '@shared/infrastructure/rabbitmq/rabbitm
 import { isUuid } from '@shared/utils/url-slug';
 import { PaymentGatewayClient } from '../infrastructure/services/payment-gateway.client';
 import { MetaCapiService } from '@modules/meta/meta-capi.service';
-import { parseAdAttribution } from '@modules/auth/application/services/ad-attribution.util';
+import { buildPaymentConversionEvent } from '../application/utils/payment-conversion-event.util';
 
 /**
  * Is this failure event about an attempt the invoice has already moved past?
@@ -531,43 +531,11 @@ export class PaymentEventsController {
                 // throw back into handlePaymentSucceeded regardless.
                 try {
                     if (result && !result.alreadyPaid && invoiceWithBrand) {
-                        const isRegistrationFee = invoiceWithBrand.pricingTier?.feeType === PricingFeeType.registration_fee;
-                        // Owning PROGRAM's brand, not any JWT/user home brand — see
-                        // project_file_brand_attribution.md for the past defect this
-                        // avoids repeating. Program.brandId is the FK on the invoice's
-                        // application's program, i.e. the program that actually owns
-                        // this invoice.
-                        const brandId = invoiceWithBrand.application?.program?.brandId;
-                        const participant = invoiceWithBrand.application?.participant;
-                        if (brandId) {
-                            // eventId MUST byte-for-byte match the frontend's
-                            // `${isRegistrationFee ? 'purchase' : 'programfee'}_${invoice.id}`
-                            // (PaymentDetailSection.tsx) or Meta/TikTok dedupe silently fails.
-                            void this.metaCapiService?.emitServerEvent({
-                                brandId,
-                                eventName: isRegistrationFee ? 'Purchase' : 'ProgramFeePaid',
-                                eventId: `${isRegistrationFee ? 'purchase' : 'programfee'}_${invoiceWithBrand.id}`,
-                                customData: {
-                                    // The invoice's own settlement amount/currency —
-                                    // never a converted IDR display price.
-                                    value: Number(invoiceWithBrand.amount),
-                                    currency: (invoiceWithBrand.currency || 'USD').toUpperCase(),
-                                    content_category: invoiceWithBrand.application?.applicationCategory ?? undefined,
-                                },
-                                userData: {
-                                    email: participant?.user?.email,
-                                    phone: participant?.phoneNumber
-                                        ? `${participant.phoneCountryCode ?? ''}${participant.phoneNumber}`
-                                        : undefined,
-                                    externalId: participant?.userId,
-                                },
-                                // Click id captured at this participant's ORIGINAL signup
-                                // (see participants.ad_attribution) — already loaded on
-                                // `participant` above via the same invoiceWithBrand query,
-                                // no extra round trip.
-                                ...parseAdAttribution(participant?.adAttribution),
-                            });
-                        }
+                        // Shared builder (also used by the reconciler): owning
+                        // program's brand, eventId parity with the browser, ad
+                        // click ids from participants.ad_attribution.
+                        const conversion = buildPaymentConversionEvent(invoiceWithBrand);
+                        if (conversion) void this.metaCapiService?.emitServerEvent(conversion);
                     }
                 } catch (conversionErr) {
                     this.logger.error('Failed to emit server-side Purchase/ProgramFeePaid conversion event', conversionErr);

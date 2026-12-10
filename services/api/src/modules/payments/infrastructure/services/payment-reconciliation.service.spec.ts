@@ -7,6 +7,7 @@ import { RabbitMQProducerService } from '@shared/infrastructure/rabbitmq/rabbitm
 import { PaymentGatewayClient } from './payment-gateway.client';
 import { CronLockService } from '@shared/infrastructure/database/cron-lock.service';
 import { CacheService } from '@shared/infrastructure/cache/cache.service';
+import { MetaCapiService } from '@modules/meta/meta-capi.service';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -59,6 +60,7 @@ describe('PaymentReconciliationService', () => {
     let mockRabbitmq: { emit: jest.Mock };
     let mockGatewayClient: { voidTransaction: jest.Mock };
     let mockCache: { invalidatePortalCache: jest.Mock; invalidateKeys: jest.Mock };
+    let emitServerEvent: jest.Mock;
 
     beforeEach(async () => {
         mockPrisma = {
@@ -93,6 +95,8 @@ describe('PaymentReconciliationService', () => {
             invalidateKeys: jest.fn().mockResolvedValue(undefined),
         };
 
+        emitServerEvent = jest.fn().mockResolvedValue(undefined);
+
         const module: TestingModule = await Test.createTestingModule({
             providers: [
                 PaymentReconciliationService,
@@ -102,6 +106,7 @@ describe('PaymentReconciliationService', () => {
                 { provide: ConfigService, useValue: { get: jest.fn().mockReturnValue('') } },
                 { provide: RabbitMQProducerService, useValue: mockRabbitmq },
                 { provide: CacheService, useValue: mockCache },
+                { provide: MetaCapiService, useValue: { emitServerEvent } },
                 // Tests here exercise the business methods directly (not the
                 // @Cron-decorated wrapper), so the lock is just a passthrough.
                 { provide: CronLockService, useValue: { runExclusive: jest.fn((_jobName: string, fn: () => Promise<void>) => fn()) } },
@@ -150,6 +155,46 @@ describe('PaymentReconciliationService', () => {
                     data: expect.objectContaining({ lastReconciledAt: expect.any(Date) }),
                 }),
             );
+        });
+    });
+
+    describe('Meta conversion on reconciler settle', () => {
+        const settledPayload = { data: { status: 'SUCCEEDED', transactions: [] } };
+        const programFeeInvoice = () =>
+            makeInvoice({
+                status: 'processing',
+                pricingTier: { feeType: 'program_fee_2' },
+                application: {
+                    ...makeInvoice().application,
+                    program: { brandId: 'brand-1', brand: { landingUrl: null, websiteUrl: null } },
+                },
+            });
+
+        it('emits ProgramFeePaid once with the browser-matching eventId after a successful settle', async () => {
+            mockPrisma.applicationInvoice.findMany.mockResolvedValue([programFeeInvoice()]);
+            mockPaymentClient.get.mockResolvedValue(settledPayload);
+
+            await service.reconcileProcessingInvoices({ apply: true, graceMinutes: 0 });
+
+            expect(emitServerEvent).toHaveBeenCalledTimes(1);
+            expect(emitServerEvent).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    brandId: 'brand-1',
+                    eventName: 'ProgramFeePaid',
+                    eventId: 'programfee_inv-1',
+                    customData: expect.objectContaining({ content_name: 'program_fee_2' }),
+                }),
+            );
+        });
+
+        it('does not emit on the supersede-skip path', async () => {
+            mockPrisma.applicationInvoice.findMany.mockResolvedValue([programFeeInvoice()]);
+            mockPaymentClient.get.mockResolvedValue(settledPayload);
+            mockPrisma.applicationInvoice.findFirst.mockResolvedValue({ id: 'inv-other' });
+
+            await service.reconcileProcessingInvoices({ apply: true, graceMinutes: 0 });
+
+            expect(emitServerEvent).not.toHaveBeenCalled();
         });
     });
 
