@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
 import { PaymentStatus, Prisma } from '@prisma/client';
@@ -17,6 +17,8 @@ import {
     supersededByPaidInvoiceReason,
     type ApplicationPaymentCategory,
 } from '@shared/utils/paid-sibling-invoice.util';
+import { buildPaymentConversionEvent } from '@modules/payments/application/utils/payment-conversion-event.util';
+import { MetaCapiService } from '@modules/meta/meta-capi.service';
 import { PaymentServiceHttpClient } from './payment-service-http.client';
 import { PaymentGatewayClient } from './payment-gateway.client';
 
@@ -99,16 +101,21 @@ const PROCESSING_INVOICE_INCLUDE = {
             id: true,
             programId: true,
             participantId: true,
+            applicationCategory: true,
             participant: {
                 select: {
                     fullName: true,
                     userId: true,
+                    phoneNumber: true,
+                    phoneCountryCode: true,
+                    adAttribution: true,
                     deletedAt: true,
                     user: { select: { email: true, isActive: true, deletedAt: true } },
                 },
             },
             program: {
                 select: {
+                    brandId: true,
                     brand: { select: { landingUrl: true, websiteUrl: true } },
                 },
             },
@@ -141,6 +148,8 @@ export class PaymentReconciliationService {
         private readonly rabbitmqProducer: RabbitMQProducerService,
         private readonly cronLock: CronLockService,
         private readonly cacheService: CacheService,
+        // MetaModule is @Global(); @Optional() so specs without it still build.
+        @Optional() private readonly metaCapiService?: MetaCapiService,
     ) {
         this.paymentServiceInternalKey = this.configService.get<string>('PAYMENT_SERVICE_INTERNAL_KEY', '');
     }
@@ -890,6 +899,12 @@ export class PaymentReconciliationService {
 
         await this.invalidatePortalCaches(invoice);
         this.logger.log(`[payment-reconciliation] settled invoice ${invoice.id} -> paid`);
+
+        // The dropped payment.succeeded event is why we're here, so the
+        // controller's conversion never fired; emit the identical one.
+        // emitServerEvent never throws; the builder is pure.
+        const conversion = buildPaymentConversionEvent(invoice);
+        if (conversion) void this.metaCapiService?.emitServerEvent(conversion);
         return null;
     }
 

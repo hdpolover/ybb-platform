@@ -176,7 +176,11 @@ describe('PaymentEventsController — server-side conversion tracking', () => {
         );
 
         expect(emitServerEvent).toHaveBeenCalledWith(
-            expect.objectContaining({ eventName: 'ProgramFeePaid', eventId: 'programfee_inv-new' }),
+            expect.objectContaining({
+                eventName: 'ProgramFeePaid',
+                eventId: 'programfee_inv-new',
+                customData: expect.objectContaining({ content_name: 'program_fee_1' }),
+            }),
         );
     });
 
